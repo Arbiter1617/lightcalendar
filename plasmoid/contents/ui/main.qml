@@ -482,6 +482,9 @@ PlasmoidItem {
             appletRoot.pendingWindowKey = "";
             rebuildEventIndex(result.events || [], customWin);
             appletRoot.cacheLoadedOnce = true;
+            if (!customWin) {
+                checkNotifications();
+            }
             if (!customWin && appletRoot.expanded) {
                 ensureWindowForDisplayedMonth();
             }
@@ -820,6 +823,38 @@ PlasmoidItem {
         }
     }
 
+    function _toB64(text) {
+        var raw = String(text || "");
+        try {
+            return Qt.btoa(unescape(encodeURIComponent(raw)));
+        } catch (e) {
+            return Qt.btoa(raw);
+        }
+    }
+
+    function isSameLocalDay(a, b) {
+        if (!a || !b) return false;
+        return a.getFullYear() === b.getFullYear()
+            && a.getMonth() === b.getMonth()
+            && a.getDate() === b.getDate();
+    }
+
+    function _formatCatchupBody(ev, nowEpoch) {
+        var startTimeStr = formatTimeInTZ(ev.start_utc, appletRoot.mainTZ, false);
+        if (nowEpoch < ev.start_utc) {
+            return i18n("Scheduled for %1 (reminder missed while asleep)", startTimeStr);
+        }
+        var lateMins = Math.max(1, Math.floor((nowEpoch - ev.start_utc) / 60));
+        if (lateMins < 60) {
+            return i18n("Scheduled for %1 (%2m ago)", startTimeStr, lateMins);
+        }
+        var hrs = Math.floor(lateMins / 60);
+        var remM = lateMins % 60;
+        return remM > 0
+            ? i18n("Scheduled for %1 (%2h %3m ago)", startTimeStr, hrs, remM)
+            : i18n("Scheduled for %1 (%2h ago)", startTimeStr, hrs);
+    }
+
     function checkNotifications() {
         var nowMs = Date.now();
         var curDay = Math.floor(nowMs / 86400000);
@@ -828,31 +863,70 @@ PlasmoidItem {
         }
         if (appletRoot.alertEvents.length === 0) return;
         var nowEpoch = Math.floor(nowMs / 1000);
+        var catchupLimitSec = 43200; // Catch up on missed alerts for up to 12 hours after PC sleep
 
         for (var i = 0; i < appletRoot.alertEvents.length; i++) {
             var ev = appletRoot.alertEvents[i];
-            if (!ev.notifications || !ev.start_utc) continue;
+            if (!ev.notifications || ev.notifications.length === 0 || !ev.start_utc) continue;
+
+            var liveHits = [];
+            var missedHits = [];
 
             for (var n = 0; n < ev.notifications.length; n++) {
                 var offsetMin = parseInt(ev.notifications[n], 10);
                 if (isNaN(offsetMin)) continue;
                 var alertEpoch = ev.start_utc - (offsetMin * 60);
                 var alertKey = (ev.uid || i.toString()) + "_" + offsetMin;
+                if (appletRoot.firedAlerts[alertKey]) continue;
 
                 if (nowEpoch >= alertEpoch && nowEpoch < alertEpoch + 120) {
-                    if (!appletRoot.firedAlerts[alertKey]) {
-                        appletRoot.firedAlerts[alertKey] = true;
-                        var summaryB64 = Qt.btoa(ev.title || ev.summary || i18n("Event"));
-                        var uidB64 = Qt.btoa(ev.uid || "");
-                        var keyB64 = Qt.btoa(alertKey);
-                        executable.exec(appletRoot.syncScriptCmd + " mark-alert-fired"
-                            + " --uid-b64 " + uidB64
-                            + " --alert-key-b64 " + keyB64
-                            + " --summary-b64 " + summaryB64
-                            + " --minutes " + offsetMin);
-                    }
+                    liveHits.push({ key: alertKey, offsetMin: offsetMin, alertEpoch: alertEpoch });
+                } else if (nowEpoch >= alertEpoch + 120 && nowEpoch < alertEpoch + catchupLimitSec) {
+                    missedHits.push({ key: alertKey, offsetMin: offsetMin, alertEpoch: alertEpoch });
                 }
             }
+
+            if (liveHits.length === 0 && missedHits.length === 0) continue;
+
+            var evTitle = ev.title || ev.summary || i18n("Event");
+            var uidB64 = _toB64(ev.uid || "");
+
+            if (liveHits.length > 0) {
+                var suppressedKeys = [];
+                for (var m0 = 0; m0 < missedHits.length; m0++) {
+                    appletRoot.firedAlerts[missedHits[m0].key] = true;
+                    suppressedKeys.push(missedHits[m0].key);
+                }
+                for (var li = 0; li < liveHits.length; li++) {
+                    var lh = liveHits[li];
+                    appletRoot.firedAlerts[lh.key] = true;
+                    var extraArg = (li === 0 && suppressedKeys.length > 0)
+                        ? (" --also-keys-b64 " + _toB64(JSON.stringify(suppressedKeys))) : "";
+                    executable.exec(appletRoot.syncScriptCmd + " mark-alert-fired"
+                        + " --uid-b64 " + uidB64
+                        + " --alert-key-b64 " + _toB64(lh.key)
+                        + " --summary-b64 " + _toB64(evTitle)
+                        + " --minutes " + lh.offsetMin
+                        + extraArg);
+                }
+                continue;
+            }
+
+            // Coalesce multiple sleep-missed reminders for one event into the latest one
+            missedHits.sort(function(a, b) { return b.alertEpoch - a.alertEpoch; });
+            var primary = missedHits[0];
+            var alsoKeys = [];
+            for (var mi = 0; mi < missedHits.length; mi++) {
+                appletRoot.firedAlerts[missedHits[mi].key] = true;
+                if (mi > 0) alsoKeys.push(missedHits[mi].key);
+            }
+            var alsoArg = alsoKeys.length > 0 ? (" --also-keys-b64 " + _toB64(JSON.stringify(alsoKeys))) : "";
+            executable.exec(appletRoot.syncScriptCmd + " mark-alert-fired"
+                + " --uid-b64 " + uidB64
+                + " --alert-key-b64 " + _toB64(primary.key)
+                + " --title-b64 " + _toB64(i18n("Missed Reminder: %1", evTitle))
+                + " --body-b64 " + _toB64(_formatCatchupBody(ev, nowEpoch))
+                + alsoArg);
         }
     }
 

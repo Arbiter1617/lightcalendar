@@ -697,7 +697,10 @@ def cmd_mark_alert_fired(args: argparse.Namespace) -> None:
         raise ValueError("--alert-key or --alert-key-b64 is required")
 
     uid = utils._decode_b64_str(args.uid_b64) if getattr(args, "uid_b64", None) else ""
-    if getattr(args, "title", None) is not None and getattr(args, "body", None) is not None:
+    if getattr(args, "title_b64", None):
+        title = utils._decode_b64_str(args.title_b64)
+        body = utils._decode_b64_str(args.body_b64) if getattr(args, "body_b64", None) else ""
+    elif getattr(args, "title", None) is not None and getattr(args, "body", None) is not None:
         title = args.title
         body = args.body
     else:
@@ -712,6 +715,13 @@ def cmd_mark_alert_fired(args: argparse.Namespace) -> None:
         else:
             body = f"In {mins} minutes"
 
+    also_keys: list[str] = []
+    if getattr(args, "also_keys_b64", None):
+        raw_extra = utils._decode_b64_json(args.also_keys_b64)
+        if isinstance(raw_extra, list):
+            also_keys = [str(k) for k in raw_extra if k]
+
+    now_ts = utils._now_epoch()
     with storage.FileLock("alerts"):
         fired_file = storage._read_json(config.FIRED_ALERTS_FILE, {})
         if not isinstance(fired_file, dict):
@@ -724,13 +734,17 @@ def cmd_mark_alert_fired(args: argparse.Namespace) -> None:
                 "uid": uid,
             })
             return
-        fired_file[alert_key] = utils._now_epoch()
+        fired_file[alert_key] = now_ts
+        for extra_k in also_keys:
+            fired_file.setdefault(extra_k, now_ts)
         storage._atomic_write_json(config.FIRED_ALERTS_FILE, fired_file)
 
     with storage.FileLock("cache"):
         cache = storage._read_json(config.CACHE_FILE, {})
         fired = cache.get("fired_alerts", {})
-        fired[alert_key] = fired_file[alert_key]
+        fired[alert_key] = now_ts
+        for extra_k in also_keys:
+            fired.setdefault(extra_k, now_ts)
         cache["fired_alerts"] = fired
         storage._atomic_write_json(config.CACHE_FILE, cache)
 
@@ -955,8 +969,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_maf = sub.add_parser("mark-alert-fired", help="Record a fired alert notification.")
     p_maf.add_argument("--alert-key", type=str, default=None)
     p_maf.add_argument("--alert-key-b64", type=str, default=None)
+    p_maf.add_argument("--also-keys-b64", type=str, default=None)
     p_maf.add_argument("--title", type=str, default=None)
+    p_maf.add_argument("--title-b64", type=str, default=None)
     p_maf.add_argument("--body", type=str, default=None)
+    p_maf.add_argument("--body-b64", type=str, default=None)
     p_maf.add_argument("--uid-b64", type=str, default=None)
     p_maf.add_argument("--summary-b64", type=str, default=None)
     p_maf.add_argument("--minutes", type=int, default=0)

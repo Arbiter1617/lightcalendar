@@ -525,8 +525,57 @@ Item {
                         }
 
                         Item {
+                            id: eventsPaneContainer
                             anchors.fill: parent
                             visible: root.leftPaneMode === "events"
+
+                            property bool showEarlierToday: false
+                            readonly property int currentMinuteBucket: {
+                                var _t = root.clockTick;
+                                return Math.floor(Date.now() / 60000);
+                            }
+                            readonly property var dayPartition: {
+                                var _rev = root.eventsRevision;
+                                var _min = currentMinuteBucket;
+                                var all = root.eventsForDate(root.selectedDate);
+                                if (!root.isSameLocalDay(root.selectedDate, new Date())) {
+                                    return { active: all, earlier: [] };
+                                }
+                                var minuteStart = _min * 60;
+                                var activeList = [];
+                                var earlierList = [];
+                                for (var i = 0; i < all.length; i++) {
+                                    var ev = all[i];
+                                    if (!ev.start_utc || Boolean(ev.is_all_day || ev.all_day)) {
+                                        activeList.push(ev);
+                                    } else {
+                                        var endEpoch = (ev.end_utc && ev.end_utc > ev.start_utc)
+                                            ? ev.end_utc
+                                            : (ev.start_utc + 60);
+                                        if (minuteStart >= endEpoch) {
+                                            earlierList.push(ev);
+                                        } else {
+                                            activeList.push(ev);
+                                        }
+                                    }
+                                }
+                                return { active: activeList, earlier: earlierList };
+                            }
+                            readonly property var displayedEvents: showEarlierToday
+                                ? dayPartition.active.concat(dayPartition.earlier)
+                                : dayPartition.active
+
+                            Connections {
+                                target: root
+                                function onSelectedDateChanged() {
+                                    eventsPaneContainer.showEarlierToday = false;
+                                }
+                                function onExpandedChanged() {
+                                    if (!root.expanded) {
+                                        eventsPaneContainer.showEarlierToday = false;
+                                    }
+                                }
+                            }
 
                             ColumnLayout {
                                 id: runningTimersStrip
@@ -806,7 +855,7 @@ Item {
                             }
 
                             ColumnLayout {
-                                anchors.centerIn: parent
+                                anchors.centerIn: emptyStateHost
                                 visible: !root.isLoadingCache && eventListView.count === 0 && !runningTimersStrip.visible
                                 spacing: Kirigami.Units.largeSpacing
 
@@ -829,7 +878,9 @@ Item {
 
                                 PlasmaComponents3.Label {
                                     textFormat: Text.PlainText
-                                    text: i18n("No events for this day")
+                                    text: eventsPaneContainer.dayPartition.earlier.length > 0
+                                        ? i18n("No upcoming events today")
+                                        : i18n("No events for this day")
                                     font.family: root.fontFamily
                                     font.pixelSize: root.fontSection
                                     color: root.textCol
@@ -838,13 +889,23 @@ Item {
                                 }
                             }
 
+                            Item {
+                                id: emptyStateHost
+                                anchors.top: runningTimersStrip.visible ? runningTimersStrip.bottom : parent.top
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: earlierToggleBtn.visible ? earlierToggleBtn.top : parent.bottom
+                            }
+
                             PlasmaComponents3.Label {
                                 anchors.top: runningTimersStrip.bottom
                                 anchors.topMargin: 12
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 visible: !root.isLoadingCache && eventListView.count === 0 && runningTimersStrip.visible
                                 textFormat: Text.PlainText
-                                text: i18n("No events for this day")
+                                text: eventsPaneContainer.dayPartition.earlier.length > 0
+                                    ? i18n("No upcoming events today")
+                                    : i18n("No events for this day")
                                 font.family: root.fontFamily
                                 font.pixelSize: root.fontMeta
                                 color: root.subTextCol
@@ -856,8 +917,9 @@ Item {
                                 anchors.topMargin: runningTimersStrip.visible ? 6 : 0
                                 anchors.left: parent.left
                                 anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                model: root.eventsForDate(root.selectedDate)
+                                anchors.bottom: earlierToggleBtn.visible ? earlierToggleBtn.top : parent.bottom
+                                anchors.bottomMargin: earlierToggleBtn.visible ? 6 : 0
+                                model: eventsPaneContainer.displayedEvents
                                 spacing: Kirigami.Units.smallSpacing
                                 clip: true
 
@@ -870,11 +932,24 @@ Item {
 
                                     property color evColor: modelData.color ? modelData.color : root.accentCol
                                     property string sourceKind: modelData.source_type || "ics"
+                                    readonly property bool isEarlier: {
+                                        var _m = eventsPaneContainer.currentMinuteBucket;
+                                        if (!root.isSameLocalDay(root.selectedDate, new Date())) return false;
+                                        if (!modelData.start_utc || Boolean(modelData.is_all_day || modelData.all_day)) return false;
+                                        var endEpoch = (modelData.end_utc && modelData.end_utc > modelData.start_utc)
+                                            ? modelData.end_utc
+                                            : (modelData.start_utc + 60);
+                                        return (_m * 60) >= endEpoch;
+                                    }
 
-                                    color: sourceKind === "astronomical" || sourceKind === "holiday"
-                                    ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.06)
-                                        : Qt.rgba(evColor.r, evColor.g, evColor.b, 0.16)
-                                    border.color: Qt.rgba(evColor.r, evColor.g, evColor.b, 0.72)
+                                    color: isEarlier
+                                        ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.05)
+                                        : (sourceKind === "astronomical" || sourceKind === "holiday"
+                                            ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.06)
+                                            : Qt.rgba(evColor.r, evColor.g, evColor.b, 0.16))
+                                    border.color: isEarlier
+                                        ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.34)
+                                        : Qt.rgba(evColor.r, evColor.g, evColor.b, 0.72)
                                     border.width: 1
 
                                     ColumnLayout {
@@ -959,6 +1034,25 @@ Item {
                                             }
 
                                             Rectangle {
+                                                visible: eventCard.isEarlier
+                                                implicitWidth: endedBadgeLabel.implicitWidth + 12
+                                                implicitHeight: 22
+                                                radius: 6
+                                                color: Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.14)
+                                                border.width: 1
+                                                border.color: Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.36)
+                                                PlasmaComponents3.Label {
+                                                    id: endedBadgeLabel
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: i18n("Ended")
+                                                    font.family: root.fontFamily
+                                                    font.pixelSize: 12
+                                                    color: root.textCol
+                                                }
+                                            }
+
+                                            Rectangle {
                                                 visible: Boolean(eventCard.modelData.feed_name)
                                                 implicitWidth: feedNameLabel.implicitWidth + 14
                                                 implicitHeight: 22
@@ -1037,6 +1131,74 @@ Item {
                                             }
                                         }
                                     }
+                                }
+                            }
+
+                            QQC2.AbstractButton {
+                                id: earlierToggleBtn
+                                objectName: "earlierTodayToggle"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                visible: !root.isLoadingCache && eventsPaneContainer.dayPartition.earlier.length > 0
+                                implicitHeight: 44
+                                height: visible ? 44 : 0
+                                hoverEnabled: true
+                                activeFocusOnTab: true
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.role: Accessible.Button
+                                Accessible.name: eventsPaneContainer.showEarlierToday
+                                    ? i18n("Hide earlier events from today (%1)", eventsPaneContainer.dayPartition.earlier.length)
+                                    : i18n("Show earlier events from today (%1)", eventsPaneContainer.dayPartition.earlier.length)
+                                Keys.onReturnPressed: function(event) {
+                                    event.accepted = true;
+                                    eventsPaneContainer.showEarlierToday = !eventsPaneContainer.showEarlierToday;
+                                }
+                                Keys.onEnterPressed: function(event) {
+                                    event.accepted = true;
+                                    eventsPaneContainer.showEarlierToday = !eventsPaneContainer.showEarlierToday;
+                                }
+                                Keys.onSpacePressed: function(event) {
+                                    event.accepted = true;
+                                    eventsPaneContainer.showEarlierToday = !eventsPaneContainer.showEarlierToday;
+                                }
+                                onClicked: eventsPaneContainer.showEarlierToday = !eventsPaneContainer.showEarlierToday
+
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                                background: Rectangle {
+                                    radius: 6
+                                    color: earlierToggleBtn.pressed
+                                        ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.16)
+                                        : (earlierToggleBtn.hovered
+                                            ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.10)
+                                            : Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.06))
+                                    border.width: earlierToggleBtn.activeFocus ? 2 : 1
+                                    border.color: earlierToggleBtn.activeFocus
+                                        ? root.accentCol
+                                        : Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.34)
+                                }
+
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    Item { Layout.fillWidth: true }
+                                    Kirigami.Icon {
+                                        source: eventsPaneContainer.showEarlierToday ? "go-up" : "go-down"
+                                        Layout.preferredWidth: 14
+                                        Layout.preferredHeight: 14
+                                        color: root.textCol
+                                    }
+                                    PlasmaComponents3.Label {
+                                        textFormat: Text.PlainText
+                                        text: eventsPaneContainer.showEarlierToday
+                                            ? i18n("Hide earlier today (%1)", eventsPaneContainer.dayPartition.earlier.length)
+                                            : i18n("Earlier today (%1)", eventsPaneContainer.dayPartition.earlier.length)
+                                        font.family: root.fontFamily
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                        color: root.textCol
+                                    }
+                                    Item { Layout.fillWidth: true }
                                 }
                             }
                         }

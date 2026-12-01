@@ -363,3 +363,35 @@ class TestCli(TempDataDirMixin, unittest.TestCase):
         self.assertIn("window_start", compacted)
         self.assertTrue(compacted["_holidays_enabled"])
         self.assertEqual(compacted["_holidays_region"], "us")
+
+    def test_17_mark_alert_fired_b64_and_also_keys(self) -> None:
+        with mock.patch("subprocess.run") as mock_run:
+            code, res = self.run_cli([
+                "mark-alert-fired",
+                "--uid-b64", _b64_str("local:sleep1"),
+                "--alert-key-b64", _b64_str("local:sleep1_0"),
+                "--title-b64", _b64_str("Missed Reminder: Standup"),
+                "--body-b64", _b64_str("Scheduled for 01:00 PM (2h ago)"),
+                "--also-keys-b64", _b64_json(["local:sleep1_15", "local:sleep1_30"]),
+            ])
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "fired")
+            cmd_args = mock_run.call_args.args[0]
+            self.assertIn("Missed Reminder: Standup", cmd_args)
+            self.assertIn("Scheduled for 01:00 PM (2h ago)", cmd_args)
+            fired = res["fired_alerts"]
+            self.assertIn("local:sleep1_0", fired)
+            self.assertIn("local:sleep1_15", fired)
+            self.assertIn("local:sleep1_30", fired)
+
+            # Suppressed older keys must also be deduplicated on subsequent wake ticks
+            code, res_dup = self.run_cli([
+                "mark-alert-fired",
+                "--uid-b64", _b64_str("local:sleep1"),
+                "--alert-key-b64", _b64_str("local:sleep1_15"),
+                "--summary-b64", _b64_str("Standup"),
+                "--minutes", "15",
+            ])
+            self.assertEqual(code, 0)
+            self.assertEqual(res_dup["status"], "already_fired")
+            self.assertEqual(mock_run.call_count, 1)
