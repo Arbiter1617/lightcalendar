@@ -14,6 +14,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCM
 import org.kde.plasma.plasma5support as Plasma5Support
 import "../../code/ThemeUtils.js" as ThemeUtils
+import "../../code/WorldMapData.js" as WorldMapData
 
 KCM.SimpleKCM {
     id: root
@@ -357,7 +358,8 @@ KCM.SimpleKCM {
             Rectangle {
                 id: mapFrame
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 12
+                Layout.minimumHeight: Kirigami.Units.gridUnit * 12
+                Layout.preferredHeight: Math.max(240, Math.min(340, Math.round((root.width > 0 ? root.width - Kirigami.Units.largeSpacing * 2 : 760) / 2.35)))
                 radius: 6
                 color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.04)
                 border.color: activeFocus
@@ -395,6 +397,8 @@ KCM.SimpleKCM {
                     anchors.fill: parent
 
                     property int hoveredDotIndex: -1
+                    readonly property real maxLat: 84.0
+                    readonly property real minLat: -76.0
 
                     onPaint: {
                         var ctx = getContext("2d");
@@ -402,9 +406,29 @@ KCM.SimpleKCM {
                         var h = height;
                         ctx.clearRect(0, 0, w, h);
 
-                        ctx.strokeStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.28);
-                        ctx.lineWidth = 1.2;
-                        ctx.fillStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.08);
+                        // Subtle graticule lines for orientation (equator, tropics spacing, prime meridian)
+                        ctx.strokeStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.07);
+                        ctx.lineWidth = 1;
+                        var lats = [60, 30, 0, -30, -60];
+                        for (var gi = 0; gi < lats.length; gi++) {
+                            var gy = latToY(lats[gi], h);
+                            ctx.beginPath();
+                            ctx.moveTo(0, gy);
+                            ctx.lineTo(w, gy);
+                            ctx.stroke();
+                        }
+                        var lons = [-120, -60, 0, 60, 120];
+                        for (var gj = 0; gj < lons.length; gj++) {
+                            var gx = lonToX(lons[gj], w);
+                            ctx.beginPath();
+                            ctx.moveTo(gx, 0);
+                            ctx.lineTo(gx, h);
+                            ctx.stroke();
+                        }
+
+                        ctx.strokeStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.24);
+                        ctx.lineWidth = 0.8;
+                        ctx.fillStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.14);
 
                         drawContinents(ctx, w, h);
 
@@ -416,7 +440,7 @@ KCM.SimpleKCM {
                             var isSelected = (tzId === root.selectedCandidate);
                             var isHovered = (i === hoveredDotIndex);
 
-                            var dotR = (isSelected || isHovered) ? 5.5 : 3.2;
+                            var dotR = (isSelected || isHovered) ? 5.0 : 3.0;
                             ctx.beginPath();
                             ctx.arc(px, py, dotR, 0, 2 * Math.PI);
 
@@ -429,8 +453,8 @@ KCM.SimpleKCM {
                             }
                             ctx.fill();
 
-                            if (isSelected) {
-                                ctx.strokeStyle = Kirigami.Theme.textColor.toString();
+                            if (isSelected || isHovered) {
+                                ctx.strokeStyle = Kirigami.Theme.backgroundColor.toString();
                                 ctx.lineWidth = 1.5;
                                 ctx.stroke();
                             }
@@ -443,64 +467,25 @@ KCM.SimpleKCM {
                     }
 
                     function latToY(lat, h) {
-                        var base = ((90 - lat) / 180) * h;
+                        var clamped = Math.max(minLat, Math.min(maxLat, lat));
+                        var base = ((maxLat - clamped) / (maxLat - minLat)) * h;
                         return (base - h * 0.5) * mapFrame.mapZoom + h * 0.5;
                     }
 
                     function drawContinents(ctx, w, h) {
-                        drawPoly(ctx, w, h, [
-                            [-168,72],[-140,72],[-130,72],[-95,72],[-80,72],[-65,60],[-55,52],
-                            [-60,45],[-70,44],[-82,40],[-81,25],[-90,18],[-105,20],[-117,32],
-                            [-125,48],[-130,55],[-142,60],[-165,62],[-168,72]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [-80,10],[-75,5],[-60,-5],[-50,-5],[-35,-8],[-35,-20],[-40,-23],
-                            [-48,-28],[-55,-34],[-65,-40],[-68,-55],[-72,-50],[-75,-42],
-                            [-75,-30],[-70,-18],[-80,-5],[-80,10]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [-10,36],[0,38],[5,44],[0,50],[-5,50],[-10,54],[2,60],
-                            [5,62],[10,60],[20,55],[30,50],[40,48],[30,40],[25,36],
-                            [10,38],[-10,36]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [-17,15],[-15,10],[-10,5],[8,5],[10,2],[10,-5],[15,-15],
-                            [25,-20],[30,-25],[35,-30],[30,-35],[28,-33],[22,-30],
-                            [15,-25],[12,-15],[10,-5],[5,5],[0,5],[-5,5],[-10,8],
-                            [-17,15]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [-17,15],[-15,30],[-5,36],[10,37],[25,33],[30,32],[35,30],
-                            [40,15],[45,12],[50,8],[42,0],[33,2],[20,8],[10,5],[0,6],
-                            [-5,8],[-17,15]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [30,40],[40,48],[50,55],[60,60],[70,68],[80,72],[100,75],
-                            [120,72],[140,65],[150,60],[145,50],[130,45],[125,40],
-                            [120,30],[110,22],[105,15],[100,10],[95,8],[80,8],[70,20],
-                            [60,25],[50,30],[40,38],[30,40]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [115,-14],[120,-15],[130,-12],[140,-12],[150,-15],[155,-25],
-                            [152,-30],[148,-35],[145,-38],[140,-38],[135,-35],[130,-32],
-                            [125,-30],[115,-25],[113,-22],[115,-14]
-                        ]);
-                        drawPoly(ctx, w, h, [
-                            [-180,-75],[-120,-70],[-60,-68],[0,-72],[60,-68],[120,-70],[180,-75],
-                            [180,-90],[-180,-90],[-180,-75]
-                        ]);
-                    }
-
-                    function drawPoly(ctx, w, h, coords) {
-                        if (coords.length < 3) return;
-                        ctx.beginPath();
-                        ctx.moveTo(lonToX(coords[0][0], w), latToY(coords[0][1], h));
-                        for (var i = 1; i < coords.length; i++) {
-                            ctx.lineTo(lonToX(coords[i][0], w), latToY(coords[i][1], h));
+                        var polys = WorldMapData.LAND_POLYGONS;
+                        for (var p = 0; p < polys.length; p++) {
+                            var flat = polys[p];
+                            if (flat.length < 6) continue;
+                            ctx.beginPath();
+                            ctx.moveTo(lonToX(flat[0], w), latToY(flat[1], h));
+                            for (var i = 2; i < flat.length; i += 2) {
+                                ctx.lineTo(lonToX(flat[i], w), latToY(flat[i + 1], h));
+                            }
+                            ctx.closePath();
+                            ctx.fill();
+                            ctx.stroke();
                         }
-                        ctx.closePath();
-                        ctx.fill();
-                        ctx.stroke();
                     }
 
                     MouseArea {
