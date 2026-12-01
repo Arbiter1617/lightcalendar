@@ -1,0 +1,21 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "",
+                "Name": "Arbiter1617"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "Zero-Daemon KDE Plasma 6 Applet - Offline-First ICS & Local Calendar",
+        "Icon": "office-calendar",
+        "Id": "io.github.arbiter1617.lightcalendar",
+        "License": "GPL-3.0-or-later",
+        "Name": "Light Calendar",
+        "Version": "1.0.0",
+        "Website": "https://github.com/Arbiter1617/lightcalendar"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-Provides": ["org.kde.plasma.time", "org.kde.plasma.date"]
+}

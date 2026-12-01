@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+                          http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+
+    <group name="Appearance">
+        <entry name="useCustomTheme" type="Bool">
+            <default>false</default>
+        </entry>
+
+        <!-- Background mode: 0=Solid, 1=Gradient, 2=Single Image, 3=Slideshow -->
+        <entry name="bgMode" type="Int">
+            <default>0</default>
+        </entry>
+        <entry name="bgOpacity" type="Double">
+            <default>0.92</default>
+        </entry>
+
+        <!-- Solid and gradient colors (neutral slate palette; see DESIGN.md) -->
+        <entry name="solidColor" type="String">
+            <default>#1e2026</default>
+        </entry>
+        <entry name="gradStartColor" type="String">
+            <default>#1b1e24</default>
+        </entry>
+        <entry name="gradEndColor" type="String">
+            <default>#252932</default>
+        </entry>
+        <!-- Gradient orientation: 0=Vertical, 1=Horizontal -->
+        <entry name="gradOrientation" type="Int">
+            <default>0</default>
+        </entry>
+
+        <!-- Background image and slideshow -->
+        <entry name="bgImagePath" type="String">
+            <default></default>
+        </entry>
+        <entry name="slideshowFolder" type="String">
+            <default></default>
+        </entry>
+        <entry name="slideshowIntervalSec" type="Int">
+            <default>30</default>
+        </entry>
+        <entry name="bgImageDim" type="Double">
+            <default>0.45</default>
+        </entry>
+
+        <!-- Theme colors (contrast pairs verified against WCAG AA) -->
+        <entry name="accentColor" type="String">
+            <default>#3daee9</default>
+        </entry>
+        <entry name="textColor" type="String">
+            <default>#eff0f1</default>
+        </entry>
+        <entry name="subTextColor" type="String">
+            <default>#9ba2ac</default>
+        </entry>
+        <entry name="borderRadius" type="Int">
+            <default>8</default>
+        </entry>
+
+        <!-- Typography -->
+        <entry name="useCustomFont" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="customFontFamily" type="String">
+            <default>Sans Serif</default>
+        </entry>
+        <entry name="timeFontSize" type="Int">
+            <default>13</default>
+        </entry>
+        <entry name="dateFontSize" type="Int">
+            <default>12</default>
+        </entry>
+        <entry name="boldTime" type="Bool">
+            <default>false</default>
+        </entry>
+
+        <!-- Clock and date display -->
+        <entry name="timeFormat" type="String">
+            <default>hh:mm AP</default>
+        </entry>
+        <entry name="showSeconds" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="showDate" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="dateFormat" type="String">
+            <default>dd/MM/yy</default>
+        </entry>
+        <!-- Clock layout: 0=Stacked, 1=Side-by-Side -->
+        <entry name="clockLayout" type="Int">
+            <default>0</default>
+        </entry>
+        <!-- First day of week: 0=Sunday, 1=Monday -->
+        <entry name="firstDayOfWeek" type="Int">
+            <default>0</default>
+        </entry>
+    </group>
+
+    <group name="CalendarPlugins">
+        <entry name="holidaysEnabled" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="holidaysRegion" type="String">
+            <default>in</default>
+        </entry>
+        <entry name="astroEnabled" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="astroLunarPhases" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="astroSeasons" type="Bool">
+            <default>true</default>
+        </entry>
+    </group>
+
+    <group name="TimeZones">
+        <entry name="mainTimeZone" type="String">
+            <default>Local</default>
+        </entry>
+        <entry name="selectedTimeZones" type="StringList">
+            <default></default>
+        </entry>
+        <entry name="wheelSwitchTimeZone" type="Bool">
+            <default>false</default>
+        </entry>
+    </group>
+
+    <group name="Pomodoro">
+        <entry name="pomodoroFocusMin" type="Int">
+            <default>25</default>
+        </entry>
+        <entry name="pomodoroShortBreakMin" type="Int">
+            <default>5</default>
+        </entry>
+        <entry name="pomodoroLongBreakMin" type="Int">
+            <default>15</default>
+        </entry>
+        <entry name="pomodoroAutoAdvance" type="Bool">
+            <default>false</default>
+        </entry>
+    </group>
+
+    <group name="About">
+        <entry name="sourceUrl" type="String">
+            <default>https://github.com/Arbiter1617/lightcalendar</default>
+        </entry>
+        <entry name="feedbackUrl" type="String">
+            <default>https://github.com/Arbiter1617/lightcalendar/issues</default>
+        </entry>
+    </group>
+
+</kcfg>

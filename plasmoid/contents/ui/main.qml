@@ -1,0 +1,948 @@
+/*
+ *  SPDX-FileCopyrightText: 2026 Arbiter1617
+ *  SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ *  Light Calendar - main widget (KDE Plasma 6 / Qt 6).
+ *  Zero-daemon, offline-first ICS and local calendar applet.
+ */
+
+import QtCore
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
+import org.kde.plasma.plasmoid
+import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasma5support as Plasma5Support
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.components 3.0 as PlasmaComponents3
+import org.kde.plasma.extras 2.0 as PlasmaExtras
+import "../code/ThemeUtils.js" as ThemeUtils
+
+PlasmoidItem {
+    id: appletRoot
+
+    property bool isPinned: false
+    property date selectedDate: new Date()
+    property date displayedMonth: new Date()
+    property string currentView: "days"
+    property var eventsByDate: ({})
+    property var dotsByDate: ({})
+    property var alertEvents: []
+    property int eventsRevision: 0
+    property bool cacheReadInFlight: false
+    property bool cacheLoadedOnce: false
+    property string loadedWindowStart: ""
+    property string loadedWindowEnd: ""
+    property string defaultWindowStart: ""
+    property string defaultWindowEnd: ""
+    property bool isCustomWindow: false
+    property string pendingWindowKey: ""
+    property int lastAlertWindowDay: -1
+    property var firedAlerts: ({})
+    property var feedsStatus: ({})
+    property var tzOffsets: ({})
+    property var tzAbbrs: ({})
+    property string localTzId: ""
+    property bool isSyncing: false
+    property bool isLoadingCache: true
+    property string errorMessage: ""
+    property string lastFailedCmd: ""
+
+    property bool creatorOpen: false
+    property bool creatorIsEdit: false
+    property var creatorEditData: null
+    property Item previousFocusItem: null
+
+    property var slideshowFiles: []
+    property int slideshowIndex: 0
+    property string slideshowCurrentImage: ""
+
+    property int clockTick: 0
+    property bool compactHovered: false
+
+    property string leftPaneMode: "events"
+    property var activeTimers: []
+    property bool hasRunningTimers: false
+    property bool stopwatchRunning: false
+    property double stopwatchStartEpochMs: 0
+    property double stopwatchAccumulatedMs: 0
+    property var stopwatchLaps: []
+
+    property string pomodoroPhase: "focus"
+    property string pomodoroStatus: "idle"
+    property int pomodoroFocusMin: Math.max(1, Plasmoid.configuration.pomodoroFocusMin || 25)
+    property int pomodoroShortBreakMin: Math.max(1, Plasmoid.configuration.pomodoroShortBreakMin || 5)
+    property int pomodoroLongBreakMin: Math.max(1, Plasmoid.configuration.pomodoroLongBreakMin || 15)
+    readonly property int pomodoroLongBreakEvery: 4
+    property int pomodoroCompletedFocus: 0
+    property int pomodoroTotalCompleted: 0
+    property bool pomodoroAutoAdvance: Boolean(Plasmoid.configuration.pomodoroAutoAdvance)
+    property double pomodoroEndEpochMs: 0
+    property double pomodoroRemainingMs: pomodoroFocusMin * 60000
+
+    readonly property string dataDir: StandardPaths.writableLocation(StandardPaths.GenericDataLocation).toString().replace(/^file:\/\//, "") + "/lightcalendar"
+    readonly property string syncScriptCmd: "python3 '" + dataDir.replace(/'/g, "'\\''") + "/ics_sync.py'"
+    readonly property bool use24Hour: !(/(AP|ap)/.test(Plasmoid.configuration.timeFormat || ""))
+
+    readonly property bool useCustom: Plasmoid.configuration.useCustomTheme
+    readonly property color accentCol: useCustom ? Plasmoid.configuration.accentColor : Kirigami.Theme.highlightColor
+    readonly property color textCol: useCustom ? Plasmoid.configuration.textColor : Kirigami.Theme.textColor
+    readonly property color subTextCol: useCustom ? Plasmoid.configuration.subTextColor : Kirigami.Theme.disabledTextColor
+    readonly property color bgCol: useCustom ? Plasmoid.configuration.solidColor : Kirigami.Theme.backgroundColor
+
+    readonly property string mainTZ: {
+        var tz = Plasmoid.configuration.mainTimeZone;
+        return (tz === "Local" || tz === "") ? "" : tz;
+    }
+
+    readonly property string fontFamily: Plasmoid.configuration.useCustomFont
+        ? Plasmoid.configuration.customFontFamily
+        : Qt.application.font.family
+
+    readonly property int fontBase: {
+        var d = Kirigami.Theme.defaultFont.pixelSize > 0
+            ? Kirigami.Theme.defaultFont.pixelSize
+            : Math.round(Kirigami.Theme.defaultFont.pointSize * 1.33);
+        return Math.max(12, d);
+    }
+    readonly property int fontTitle: Math.max(17, Math.round(fontBase * 1.45))
+    readonly property int fontSection: Math.max(14, Math.round(fontBase * 1.2))
+    readonly property int fontBody: Math.max(13, fontBase)
+    readonly property int fontMeta: Math.max(12, Math.round(fontBase * 0.92))
+
+    readonly property var eventColorPalette: ThemeUtils.CATEGORY_PALETTE
+
+    hideOnWindowDeactivate: !isPinned
+
+    switchWidth: Kirigami.Units.gridUnit * 20
+    switchHeight: Kirigami.Units.gridUnit * 20
+
+    Plasmoid.icon: "office-calendar"
+
+    toolTipTextFormat: Text.PlainText
+    toolTipMainText: {
+        var _t = appletRoot.clockTick;
+        return formatFullDateInTZ(appletRoot.mainTZ);
+    }
+    toolTipSubText: {
+        var _t = appletRoot.clockTick;
+        var nowSec = Math.floor(Date.now() / 1000);
+        var lines = [];
+        var tzLabel = tzAbbreviation(appletRoot.mainTZ);
+        lines.push(tzLabel + ": " + formatTimeInTZ(nowSec, appletRoot.mainTZ, true));
+        var extras = Plasmoid.configuration.selectedTimeZones;
+        if (extras && extras.length > 0) {
+            for (var i = 0; i < extras.length; i++) {
+                var extraTz = extras[i];
+                if (!extraTz || extraTz === appletRoot.mainTZ) continue;
+                if (appletRoot.mainTZ === "" && (extraTz === "Local" || (appletRoot.localTzId !== "" && extraTz === appletRoot.localTzId))) {
+                    continue;
+                }
+                lines.push(tzAbbreviation(extraTz) + ": " + formatTimeInTZ(nowSec, extraTz, true));
+            }
+        }
+        return lines.join("\n");
+    }
+
+    function openCreator(isEdit, editData, triggerItem) {
+        appletRoot.previousFocusItem = triggerItem || null;
+        appletRoot.leftPaneMode = "events";
+        appletRoot.creatorIsEdit = isEdit;
+        appletRoot.creatorEditData = editData || null;
+        appletRoot.creatorOpen = true;
+    }
+
+    function closeCreator() {
+        appletRoot.creatorOpen = false;
+        if (appletRoot.previousFocusItem) {
+            var target = appletRoot.previousFocusItem;
+            appletRoot.previousFocusItem = null;
+            Qt.callLater(function() {
+                target.forceActiveFocus();
+            });
+        }
+    }
+
+    // 1. Command executor
+    Plasma5Support.DataSource {
+        id: executable
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(source, data) {
+            disconnectSource(source);
+            if (source.indexOf("read-cache") !== -1) {
+                appletRoot.isLoadingCache = false;
+                appletRoot.cacheReadInFlight = false;
+                if (data["exit code"] !== 0) {
+                    appletRoot.pendingWindowKey = "";
+                }
+            }
+            if (source.indexOf(" sync") !== -1) {
+                appletRoot.isSyncing = false;
+            }
+
+            if (data["exit code"] === 0) {
+                try {
+                    var result = JSON.parse(data["stdout"]);
+                    appletRoot.errorMessage = "";
+                    appletRoot.lastFailedCmd = "";
+                    handleCommandResult(source, result);
+                } catch (e) {
+                    appletRoot.errorMessage = i18n("Failed to read helper output.");
+                    appletRoot.lastFailedCmd = source;
+                }
+            } else {
+                var errTxt = (data["stderr"] || "").trim();
+                appletRoot.errorMessage = errTxt !== ""
+                    ? errTxt
+                    : i18n("Calendar helper command failed (exit %1).", data["exit code"]);
+                appletRoot.lastFailedCmd = source;
+            }
+        }
+        function exec(cmd) { connectSource(cmd); }
+    }
+
+    function runCmd(cmd) { executable.exec(cmd); }
+
+    // 2. Compact representation (taskbar clock)
+    compactRepresentation: CompactRepresentation { root: appletRoot }
+
+    // 3. Clock timer aligned to wall-clock boundaries (+ Plasma time source for sleep/TZ sync)
+    Timer {
+        id: clockTimer
+
+        readonly property bool tickEverySecond: Plasmoid.configuration.showSeconds
+            || appletRoot.hasRunningTimers
+            || appletRoot.pomodoroStatus === "running"
+            || appletRoot.compactHovered
+        interval: nextTickDelayMs()
+        running: false
+        repeat: false
+
+        function nextTickDelayMs() {
+            var nowMs = Date.now();
+            if (tickEverySecond) {
+                return Math.max(50, 1000 - (nowMs % 1000) + 15);
+            }
+            return Math.max(100, 60000 - (nowMs % 60000) + 25);
+        }
+
+        function syncTick() {
+            var now = Date.now();
+            var needsPersist = false;
+            var updated = [];
+            for (var ti = 0; ti < appletRoot.activeTimers.length; ti++) {
+                var t = appletRoot.activeTimers[ti];
+                if (t.status === "running" && t.end_epoch_ms !== null && t.end_epoch_ms !== undefined && now >= t.end_epoch_ms) {
+                    if (/^[0-9a-f]{16}$/.test(t.id)) {
+                        executable.exec(appletRoot.syncScriptCmd + " claim-timer-alert --tid " + t.id);
+                    }
+                    needsPersist = true;
+                } else {
+                    updated.push(t);
+                }
+            }
+            if (needsPersist) {
+                appletRoot.activeTimers = updated;
+                appletRoot.hasRunningTimers = updated.some(function(t2) { return t2.status === "running"; });
+                persistTimers(updated);
+            }
+            if (appletRoot.pomodoroStatus === "running"
+                    && appletRoot.pomodoroEndEpochMs > 0
+                    && now >= appletRoot.pomodoroEndEpochMs) {
+                appletRoot.pomodoroEndEpochMs = 0;
+                appletRoot.advancePomodoroPhase(true);
+            }
+            appletRoot.clockTick++;
+            checkNotifications();
+            interval = nextTickDelayMs();
+            restart();
+        }
+
+        Component.onCompleted: syncTick()
+        onTickEverySecondChanged: syncTick()
+        onTriggered: syncTick()
+    }
+
+    Plasma5Support.DataSource {
+        id: timeSource
+        engine: "time"
+        connectedSources: ["Local"]
+        interval: 60000
+        intervalAlignment: Plasma5Support.Types.AlignToMinute
+        onNewData: clockTimer.syncTick()
+    }
+
+    // 4. Auto-sync timer
+    Timer {
+        id: autoSyncTimer
+        interval: {
+            var minMins = 0;
+            var status = appletRoot.feedsStatus;
+            if (status) {
+                var keys = Object.keys(status);
+                for (var i = 0; i < keys.length; i++) {
+                    var feed = status[keys[i]];
+                    if (feed && feed.auto_minutes && feed.auto_minutes > 0) {
+                        if (minMins === 0 || feed.auto_minutes < minMins)
+                            minMins = feed.auto_minutes;
+                    }
+                }
+            }
+            return minMins > 0 ? minMins * 60000 : 3600000;
+        }
+        running: {
+            var status = appletRoot.feedsStatus;
+            if (!status) return false;
+            var keys = Object.keys(status);
+            for (var i = 0; i < keys.length; i++) {
+                var feed = status[keys[i]];
+                if (feed && feed.auto_minutes && feed.auto_minutes > 0)
+                    return true;
+            }
+            return false;
+        }
+        repeat: true
+        onTriggered: {
+            executable.exec(appletRoot.syncScriptCmd + " sync --due-only" + tzFlag() + tzListFlag());
+        }
+    }
+
+    // 5. Slideshow timer
+    Timer {
+        id: slideshowTimer
+        interval: Plasmoid.configuration.slideshowIntervalSec * 1000
+        running: appletRoot.expanded && Plasmoid.configuration.bgMode === 3 && appletRoot.slideshowFiles.length > 0
+        repeat: true
+        onTriggered: {
+            if (appletRoot.slideshowFiles.length > 0) {
+                appletRoot.slideshowIndex = (appletRoot.slideshowIndex + 1) % appletRoot.slideshowFiles.length;
+                appletRoot.slideshowCurrentImage = appletRoot.slideshowFiles[appletRoot.slideshowIndex];
+            }
+        }
+    }
+
+    // 5b. Debounced on-demand window fetch when user navigates beyond loaded range
+    Timer {
+        id: windowFetchTimer
+        interval: 150
+        repeat: false
+        onTriggered: appletRoot.fetchWindowForDisplayedMonth()
+    }
+
+    // 6. Full popup representation
+    fullRepresentation: FullRepresentation { root: appletRoot }
+
+    Component.onCompleted: {
+        requestReadCache(true);
+        if (Plasmoid.configuration.bgMode === 3 && Plasmoid.configuration.slideshowFolder !== "") {
+            loadSlideshowFiles();
+        }
+    }
+
+    onExpandedChanged: {
+        if (appletRoot.expanded) {
+            clockTimer.syncTick();
+            if (!appletRoot.cacheLoadedOnce) {
+                requestReadCache(false);
+            } else {
+                ensureWindowForDisplayedMonth();
+            }
+        } else {
+            windowFetchTimer.stop();
+            if (appletRoot.isCustomWindow) {
+                appletRoot.pendingWindowKey = "";
+                requestReadCache(true);
+            }
+        }
+    }
+
+    onDisplayedMonthChanged: {
+        ensureWindowForDisplayedMonth();
+    }
+
+    onCurrentViewChanged: {
+        if (appletRoot.currentView === "days") {
+            ensureWindowForDisplayedMonth();
+        }
+    }
+
+    function _isRangeCovered(firstKey, lastKey, startKey, endKey) {
+        return startKey !== "" && endKey !== "" && firstKey >= startKey && lastKey <= endKey;
+    }
+
+    function ensureWindowForDisplayedMonth() {
+        if (!appletRoot.cacheLoadedOnce || appletRoot.currentView !== "days") return;
+        var firstKey = _dateKeyFromDate(computeCellDate(0));
+        var lastKey = _dateKeyFromDate(computeCellDate(41));
+        if (_isRangeCovered(firstKey, lastKey, appletRoot.loadedWindowStart, appletRoot.loadedWindowEnd)) {
+            appletRoot.pendingWindowKey = "";
+            windowFetchTimer.stop();
+            return;
+        }
+        windowFetchTimer.restart();
+    }
+
+    function fetchWindowForDisplayedMonth() {
+        if (!appletRoot.cacheLoadedOnce || appletRoot.currentView !== "days") return;
+        var firstKey = _dateKeyFromDate(computeCellDate(0));
+        var lastKey = _dateKeyFromDate(computeCellDate(41));
+        if (_isRangeCovered(firstKey, lastKey, appletRoot.loadedWindowStart, appletRoot.loadedWindowEnd)) {
+            appletRoot.pendingWindowKey = "";
+            return;
+        }
+        if (appletRoot.isCustomWindow && _isRangeCovered(firstKey, lastKey, appletRoot.defaultWindowStart, appletRoot.defaultWindowEnd)) {
+            if (appletRoot.pendingWindowKey === "default" && appletRoot.cacheReadInFlight) return;
+            appletRoot.pendingWindowKey = "default";
+            requestReadCache(true);
+            return;
+        }
+        var dm = appletRoot.displayedMonth;
+        var startDate = new Date(dm.getFullYear(), dm.getMonth() - 1, 1);
+        var endDate = new Date(dm.getFullYear(), dm.getMonth() + 6, 0);
+        var wStart = _dateKeyFromDate(startDate);
+        var wEnd = _dateKeyFromDate(endDate);
+        if (firstKey < wStart) wStart = firstKey;
+        if (lastKey > wEnd) wEnd = lastKey;
+        var targetKey = wStart + ".." + wEnd;
+        if (appletRoot.pendingWindowKey === targetKey && appletRoot.cacheReadInFlight) return;
+        appletRoot.pendingWindowKey = targetKey;
+        requestReadCacheWindow(wStart, wEnd);
+    }
+
+    function requestReadCache(forceReload) {
+        if (appletRoot.cacheReadInFlight && !forceReload) return;
+        appletRoot.cacheReadInFlight = true;
+        executable.exec(appletRoot.syncScriptCmd + " read-cache" + tzFlag() + tzListFlag());
+    }
+
+    function requestReadCacheWindow(wStart, wEnd) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(wStart) || !/^\d{4}-\d{2}-\d{2}$/.test(wEnd)) return;
+        appletRoot.cacheReadInFlight = true;
+        appletRoot.isLoadingCache = true;
+        executable.exec(appletRoot.syncScriptCmd + " read-cache --window-start " + wStart + " --window-end " + wEnd + tzFlag() + tzListFlag());
+    }
+
+    function tzFlag() {
+        var tz = appletRoot.mainTZ;
+        if (tz !== "" && /^[A-Za-z0-9_\/+\-]+$/.test(tz)) {
+            return " --timezone " + tz;
+        }
+        return "";
+    }
+
+    function tzListFlag() {
+        var all = [];
+        if (appletRoot.mainTZ !== "" && /^[A-Za-z0-9_\/+\-]+$/.test(appletRoot.mainTZ)) {
+            all.push(appletRoot.mainTZ);
+        }
+        var extras = Plasmoid.configuration.selectedTimeZones;
+        if (extras && extras.length > 0) {
+            for (var i = 0; i < extras.length; i++) {
+                var tz = extras[i];
+                if (tz && /^[A-Za-z0-9_\/+\-]+$/.test(tz) && all.indexOf(tz) === -1) {
+                    all.push(tz);
+                }
+            }
+        }
+        return all.length > 0 ? (" --tz-list " + all.join(",")) : "";
+    }
+
+    function handleCommandResult(source, result) {
+        if (!result) return;
+
+        if (result.tz_offsets) {
+            appletRoot.tzOffsets = result.tz_offsets;
+        }
+        if (result.tz_abbrs) {
+            appletRoot.tzAbbrs = result.tz_abbrs;
+        }
+        if (result.local_tz_id) {
+            appletRoot.localTzId = result.local_tz_id;
+        }
+
+        if (result.events !== undefined) {
+            if (result.fired_alerts) {
+                appletRoot.firedAlerts = result.fired_alerts;
+            }
+            if (result.feeds_status || result.feeds) {
+                appletRoot.feedsStatus = result.feeds_status || result.feeds;
+            }
+            var customWin = Boolean(result.is_custom_window);
+            var winStart = result.window_start || "";
+            var winEnd = result.window_end || "";
+            appletRoot.isCustomWindow = customWin;
+            appletRoot.loadedWindowStart = winStart;
+            appletRoot.loadedWindowEnd = winEnd;
+            if (!customWin && winStart !== "" && winEnd !== "") {
+                appletRoot.defaultWindowStart = winStart;
+                appletRoot.defaultWindowEnd = winEnd;
+            }
+            appletRoot.pendingWindowKey = "";
+            rebuildEventIndex(result.events || [], customWin);
+            appletRoot.cacheLoadedOnce = true;
+            if (!customWin && appletRoot.expanded) {
+                ensureWindowForDisplayedMonth();
+            }
+            if (result.timers !== undefined) {
+                var now = Date.now();
+                var stale = [];
+                var live = [];
+                for (var ti = 0; ti < result.timers.length; ti++) {
+                    var t = result.timers[ti];
+                    if (t.status === "running" && t.end_epoch_ms !== null && t.end_epoch_ms !== undefined && now >= t.end_epoch_ms) {
+                        stale.push(t);
+                    } else {
+                        live.push(t);
+                    }
+                }
+                for (var si = 0; si < stale.length; si++) {
+                    var st = stale[si];
+                    if (/^[0-9a-f]{16}$/.test(st.id)) {
+                        executable.exec(appletRoot.syncScriptCmd + " claim-timer-alert --tid " + st.id);
+                    }
+                }
+                if (stale.length > 0) {
+                    persistTimers(live);
+                }
+                appletRoot.activeTimers = live;
+                appletRoot.hasRunningTimers = live.some(function(t2) { return t2.status === "running"; });
+            }
+        }
+
+        if (result.events === undefined && (result.synced !== undefined || (result.status === "ok" && source.indexOf(" sync") !== -1))) {
+            requestReadCache(true);
+        }
+        if (result.events === undefined && (result.action === "added" || result.action === "edited" || result.action === "deleted")) {
+            requestReadCache(true);
+        }
+        if (result.action === "alert-fired" && result.alert_key) {
+            appletRoot.firedAlerts[result.alert_key] = true;
+        }
+    }
+
+    function _dateKeyFromDate(date) {
+        var y = date.getFullYear();
+        var m = date.getMonth() + 1;
+        var d = date.getDate();
+        var yStr = y < 10 ? "000" + y : (y < 100 ? "00" + y : (y < 1000 ? "0" + y : "" + y));
+        return yStr + "-" + (m < 10 ? "0" : "") + m + "-" + (d < 10 ? "0" : "") + d;
+    }
+
+    function _dateKeyFromUtcMs(ms) {
+        var dt = _sharedDate;
+        dt.setTime(ms);
+        var y = dt.getUTCFullYear();
+        var m = dt.getUTCMonth() + 1;
+        var d = dt.getUTCDate();
+        return y + "-" + (m < 10 ? "0" : "") + m + "-" + (d < 10 ? "0" : "") + d;
+    }
+
+    property var _sharedDate: new Date(0)
+
+    function _addEventToDay(byDate, dotsMap, key, ev, evColor) {
+        var bucket = byDate[key];
+        if (!bucket) {
+            byDate[key] = [ev];
+        } else {
+            bucket.push(ev);
+        }
+        var dotList = dotsMap[key];
+        if (!dotList) {
+            dotsMap[key] = [evColor];
+        } else if (dotList.length < 3 && dotList.indexOf(evColor) === -1) {
+            dotList.push(evColor);
+        }
+    }
+
+    function _sortDayBucket(a, b) {
+        var aAll = Boolean(a.is_all_day || a.all_day);
+        var bAll = Boolean(b.is_all_day || b.all_day);
+        if (aAll && !bAll) return -1;
+        if (!aAll && bAll) return 1;
+        return (a.start_utc || 0) - (b.start_utc || 0);
+    }
+
+    function _rebuildUpcomingAlerts(byDate) {
+        var alerts = [];
+        var nowMs = Date.now();
+        var seen = {};
+        for (var offset = -1; offset <= 8; offset++) {
+            var key = _dateKeyFromDate(new Date(nowMs + offset * 86400000));
+            var list = byDate[key];
+            if (!list) continue;
+            for (var i = 0; i < list.length; i++) {
+                var ev = list[i];
+                if (!ev.notifications || ev.notifications.length === 0 || !ev.start_utc) continue;
+                var uid = ev.uid || (key + "_" + i);
+                if (seen[uid]) continue;
+                seen[uid] = true;
+                alerts.push(ev);
+            }
+        }
+        appletRoot.alertEvents = alerts;
+        appletRoot.lastAlertWindowDay = Math.floor(nowMs / 86400000);
+    }
+
+    function rebuildEventIndex(events, isCustom) {
+        var byDate = {};
+        var dotsMap = {};
+        var offsetMs = ThemeUtils.resolveTzOffsetSec(appletRoot.mainTZ, appletRoot.tzOffsets) * 1000;
+        var defaultColor = appletRoot.accentCol.toString();
+
+        for (var i = 0; i < events.length; i++) {
+            var ev = events[i];
+            if (!ev.start_utc && !ev.date) continue;
+            var evColor = ev.color || defaultColor;
+            var primaryKey = ev.date || "";
+
+            if (primaryKey !== "") {
+                _addEventToDay(byDate, dotsMap, primaryKey, ev, evColor);
+            }
+
+            if (ev.start_utc) {
+                var startKey = _dateKeyFromUtcMs(ev.start_utc * 1000 + offsetMs);
+                if (startKey !== primaryKey) {
+                    _addEventToDay(byDate, dotsMap, startKey, ev, evColor);
+                }
+                if (ev.end_utc && ev.end_utc > ev.start_utc) {
+                    var endKey = _dateKeyFromUtcMs(ev.end_utc * 1000 + offsetMs);
+                    if (endKey !== startKey) {
+                        var dayCursor = Math.floor((ev.start_utc * 1000 + offsetMs) / 86400000);
+                        var endDay = Math.floor((ev.end_utc * 1000 + offsetMs) / 86400000);
+                        var span = Math.min(365, endDay - dayCursor);
+                        for (var step = 1; step <= span; step++) {
+                            var midKey = _dateKeyFromUtcMs((dayCursor + step) * 86400000);
+                            if (midKey !== primaryKey && midKey !== startKey) {
+                                _addEventToDay(byDate, dotsMap, midKey, ev, evColor);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (ev.occurrences) {
+                for (var o = 0; o < ev.occurrences.length; o++) {
+                    var occKey = _dateKeyFromUtcMs(ev.occurrences[o] * 1000 + offsetMs);
+                    if (occKey !== primaryKey) {
+                        _addEventToDay(byDate, dotsMap, occKey, ev, evColor);
+                    }
+                }
+            }
+        }
+
+        var keys = Object.keys(byDate);
+        for (var k = 0; k < keys.length; k++) {
+            var list = byDate[keys[k]];
+            if (list.length > 1) {
+                list.sort(_sortDayBucket);
+            }
+        }
+
+        appletRoot.eventsByDate = byDate;
+        appletRoot.dotsByDate = dotsMap;
+        if (!isCustom) {
+            _rebuildUpcomingAlerts(byDate);
+        }
+        appletRoot.eventsRevision++;
+    }
+
+    function eventsForDate(date) {
+        var _rev = appletRoot.eventsRevision;
+        var list = appletRoot.eventsByDate[_dateKeyFromDate(date)];
+        return list || [];
+    }
+
+    function tzAbbreviation(tzId) {
+        if (!tzId || tzId === "Local") {
+            if (appletRoot.tzAbbrs && appletRoot.tzAbbrs["Local"]) {
+                return appletRoot.tzAbbrs["Local"];
+            }
+            var qtAbbr = Qt.formatDateTime(new Date(), "t");
+            return qtAbbr || i18n("Local");
+        }
+        if (appletRoot.tzAbbrs && appletRoot.tzAbbrs[tzId]) {
+            return appletRoot.tzAbbrs[tzId];
+        }
+        var parts = tzId.split("/");
+        return parts[parts.length - 1].replace(/_/g, " ");
+    }
+
+    function formatTimeInTZ(utcEpoch, tzId, includeSeconds) {
+        var epochSec = (typeof utcEpoch === "number" && !isNaN(utcEpoch))
+            ? utcEpoch
+            : Math.floor(Date.now() / 1000);
+        var fmt = Plasmoid.configuration.timeFormat || "hh:mm AP";
+        if (includeSeconds) {
+            fmt = ThemeUtils.withSecondsFormat(fmt);
+        }
+        var offsetSec = ThemeUtils.resolveTzOffsetSec(tzId, appletRoot.tzOffsets);
+        return ThemeUtils.formatEpochInTz(epochSec, offsetSec, fmt);
+    }
+
+    function formatDateInTZ(tzId) {
+        var epochSec = Math.floor(Date.now() / 1000);
+        var fmt = Plasmoid.configuration.dateFormat || "dd/MM/yy";
+        var offsetSec = ThemeUtils.resolveTzOffsetSec(tzId, appletRoot.tzOffsets);
+        return ThemeUtils.formatEpochInTz(epochSec, offsetSec, fmt);
+    }
+
+    function formatFullDateInTZ(tzId) {
+        var epochSec = Math.floor(Date.now() / 1000);
+        var offsetSec = ThemeUtils.resolveTzOffsetSec(tzId, appletRoot.tzOffsets);
+        return ThemeUtils.formatEpochInTz(epochSec, offsetSec, "dddd, d MMMM yyyy");
+    }
+
+    function getEventDotsForDate(date) {
+        var _rev = appletRoot.eventsRevision;
+        return appletRoot.dotsByDate[_dateKeyFromDate(date)] || [];
+    }
+
+    function triggerSync(feedId) {
+        appletRoot.isSyncing = true;
+        var flags = tzFlag() + tzListFlag();
+        var feedArg = (feedId && /^[A-Za-z0-9_\-]+$/.test(feedId)) ? (" --feed-id " + feedId) : "";
+        executable.exec(appletRoot.syncScriptCmd + " sync" + feedArg + flags);
+    }
+
+    function triggerMasterSync() {
+        appletRoot.isSyncing = true;
+        executable.exec(appletRoot.syncScriptCmd + " sync" + tzFlag() + tzListFlag());
+    }
+
+    function saveEvent(eventData, isEdit) {
+        var payload = Object.assign({}, eventData);
+        var target = (payload.target === "alarms") ? "alarms" : "local";
+        var b64 = Qt.btoa(JSON.stringify(payload));
+        var action = isEdit ? "edit-event" : "add-event";
+        executable.exec(appletRoot.syncScriptCmd + " " + action
+            + " --b64 " + b64 + " --target " + target + tzFlag() + tzListFlag());
+    }
+
+    function deleteEvent(uid, occurrenceDate, target) {
+        var b64uid = Qt.btoa(uid || "");
+        var dateArg = (occurrenceDate && /^\d{4}-\d{2}-\d{2}$/.test(occurrenceDate))
+            ? (" --occurrence-date " + occurrenceDate) : "";
+        var targetArg = (target === "alarms") ? " --target alarms" : " --target local";
+        executable.exec(appletRoot.syncScriptCmd + " delete-event --uid-b64 "
+            + b64uid + dateArg + targetArg + tzFlag() + tzListFlag());
+    }
+
+    function persistTimers(timers) {
+        var b64 = Qt.btoa(JSON.stringify(timers));
+        executable.exec(appletRoot.syncScriptCmd + " save-timers --payload-b64 " + b64);
+    }
+
+    function pomodoroDurationMsForPhase(phase) {
+        if (phase === "short_break") return Math.max(1, appletRoot.pomodoroShortBreakMin) * 60000;
+        if (phase === "long_break") return Math.max(1, appletRoot.pomodoroLongBreakMin) * 60000;
+        return Math.max(1, appletRoot.pomodoroFocusMin) * 60000;
+    }
+
+    function startOrResumePomodoro() {
+        var rem = (appletRoot.pomodoroStatus === "paused" && appletRoot.pomodoroRemainingMs > 0)
+            ? appletRoot.pomodoroRemainingMs
+            : pomodoroDurationMsForPhase(appletRoot.pomodoroPhase);
+        appletRoot.pomodoroRemainingMs = rem;
+        appletRoot.pomodoroEndEpochMs = Date.now() + rem;
+        appletRoot.pomodoroStatus = "running";
+    }
+
+    function pausePomodoro() {
+        if (appletRoot.pomodoroStatus !== "running") return;
+        appletRoot.pomodoroRemainingMs = Math.max(0, appletRoot.pomodoroEndEpochMs - Date.now());
+        appletRoot.pomodoroEndEpochMs = 0;
+        appletRoot.pomodoroStatus = "paused";
+    }
+
+    function resetPomodoro() {
+        appletRoot.pomodoroStatus = "idle";
+        appletRoot.pomodoroEndEpochMs = 0;
+        appletRoot.pomodoroRemainingMs = pomodoroDurationMsForPhase(appletRoot.pomodoroPhase);
+    }
+
+    function selectPomodoroPhase(nextPhase) {
+        if (nextPhase !== "focus" && nextPhase !== "short_break" && nextPhase !== "long_break") return;
+        appletRoot.pomodoroPhase = nextPhase;
+        appletRoot.pomodoroStatus = "idle";
+        appletRoot.pomodoroEndEpochMs = 0;
+        appletRoot.pomodoroRemainingMs = pomodoroDurationMsForPhase(nextPhase);
+    }
+
+    function advancePomodoroPhase(completedNaturally) {
+        var finishedPhase = appletRoot.pomodoroPhase;
+        var nextPhase = "focus";
+        if (finishedPhase === "focus") {
+            if (completedNaturally) {
+                appletRoot.pomodoroCompletedFocus += 1;
+                appletRoot.pomodoroTotalCompleted += 1;
+            }
+            var cycleComplete = completedNaturally
+                && appletRoot.pomodoroCompletedFocus > 0
+                && (appletRoot.pomodoroCompletedFocus % appletRoot.pomodoroLongBreakEvery === 0);
+            nextPhase = cycleComplete ? "long_break" : "short_break";
+        }
+        var nextDuration = pomodoroDurationMsForPhase(nextPhase);
+        appletRoot.pomodoroPhase = nextPhase;
+        appletRoot.pomodoroRemainingMs = nextDuration;
+        var autoStart = Boolean(completedNaturally && appletRoot.pomodoroAutoAdvance);
+        if (autoStart) {
+            appletRoot.pomodoroEndEpochMs = Date.now() + nextDuration;
+            appletRoot.pomodoroStatus = "running";
+        } else {
+            appletRoot.pomodoroEndEpochMs = 0;
+            appletRoot.pomodoroStatus = "idle";
+        }
+        if (completedNaturally) {
+            executable.exec(appletRoot.syncScriptCmd + " notify-pomodoro"
+                + " --phase " + finishedPhase
+                + " --next-phase " + nextPhase
+                + " --completed " + appletRoot.pomodoroCompletedFocus
+                + " --auto-started " + (autoStart ? "1" : "0"));
+        }
+    }
+
+    function updatePomodoroSettings(focusMins, shortMins, longMins, autoNext) {
+        var f = Math.min(180, Math.max(1, parseInt(focusMins, 10) || 25));
+        var s = Math.min(60, Math.max(1, parseInt(shortMins, 10) || 5));
+        var l = Math.min(90, Math.max(1, parseInt(longMins, 10) || 15));
+        appletRoot.pomodoroFocusMin = f;
+        appletRoot.pomodoroShortBreakMin = s;
+        appletRoot.pomodoroLongBreakMin = l;
+        appletRoot.pomodoroAutoAdvance = Boolean(autoNext);
+        Plasmoid.configuration.pomodoroFocusMin = f;
+        Plasmoid.configuration.pomodoroShortBreakMin = s;
+        Plasmoid.configuration.pomodoroLongBreakMin = l;
+        Plasmoid.configuration.pomodoroAutoAdvance = Boolean(autoNext);
+        if (appletRoot.pomodoroStatus === "idle") {
+            appletRoot.pomodoroRemainingMs = pomodoroDurationMsForPhase(appletRoot.pomodoroPhase);
+        }
+    }
+
+    function checkNotifications() {
+        var nowMs = Date.now();
+        var curDay = Math.floor(nowMs / 86400000);
+        if (curDay !== appletRoot.lastAlertWindowDay && appletRoot.cacheLoadedOnce && !appletRoot.isCustomWindow) {
+            _rebuildUpcomingAlerts(appletRoot.eventsByDate);
+        }
+        if (appletRoot.alertEvents.length === 0) return;
+        var nowEpoch = Math.floor(nowMs / 1000);
+
+        for (var i = 0; i < appletRoot.alertEvents.length; i++) {
+            var ev = appletRoot.alertEvents[i];
+            if (!ev.notifications || !ev.start_utc) continue;
+
+            for (var n = 0; n < ev.notifications.length; n++) {
+                var offsetMin = parseInt(ev.notifications[n], 10);
+                if (isNaN(offsetMin)) continue;
+                var alertEpoch = ev.start_utc - (offsetMin * 60);
+                var alertKey = (ev.uid || i.toString()) + "_" + offsetMin;
+
+                if (nowEpoch >= alertEpoch && nowEpoch < alertEpoch + 120) {
+                    if (!appletRoot.firedAlerts[alertKey]) {
+                        appletRoot.firedAlerts[alertKey] = true;
+                        var summaryB64 = Qt.btoa(ev.title || ev.summary || i18n("Event"));
+                        var uidB64 = Qt.btoa(ev.uid || "");
+                        var keyB64 = Qt.btoa(alertKey);
+                        executable.exec(appletRoot.syncScriptCmd + " mark-alert-fired"
+                            + " --uid-b64 " + uidB64
+                            + " --alert-key-b64 " + keyB64
+                            + " --summary-b64 " + summaryB64
+                            + " --minutes " + offsetMin);
+                    }
+                }
+            }
+        }
+    }
+
+    function computeCellDate(cellIndex) {
+        var year = appletRoot.displayedMonth.getFullYear();
+        var month = appletRoot.displayedMonth.getMonth();
+        var firstOfMonth = new Date(year, month, 1);
+        var startDow = firstOfMonth.getDay();
+
+        var offset = startDow;
+        if (Plasmoid.configuration.firstDayOfWeek === 1) {
+            offset = (startDow + 6) % 7;
+        }
+
+        var dayNumber = cellIndex - offset + 1;
+        return new Date(year, month, dayNumber);
+    }
+
+    function navigatePrevious() {
+        var d = appletRoot.displayedMonth;
+        if (appletRoot.currentView === "days") {
+            appletRoot.displayedMonth = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+        } else if (appletRoot.currentView === "months") {
+            appletRoot.displayedMonth = new Date(d.getFullYear() - 1, d.getMonth(), 1);
+        } else if (appletRoot.currentView === "years") {
+            appletRoot.displayedMonth = new Date(d.getFullYear() - 12, d.getMonth(), 1);
+        }
+    }
+
+    function navigateNext() {
+        var d = appletRoot.displayedMonth;
+        if (appletRoot.currentView === "days") {
+            appletRoot.displayedMonth = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+        } else if (appletRoot.currentView === "months") {
+            appletRoot.displayedMonth = new Date(d.getFullYear() + 1, d.getMonth(), 1);
+        } else if (appletRoot.currentView === "years") {
+            appletRoot.displayedMonth = new Date(d.getFullYear() + 12, d.getMonth(), 1);
+        }
+    }
+
+    function loadSlideshowFiles() {
+        var folder = Plasmoid.configuration.slideshowFolder;
+        if (!folder || folder === "") return;
+        executable.exec(
+            "python3 -c \"import os,json;f='" + folder.replace("'", "'\\''")
+            + "';exts={'.png','.jpg','.jpeg','.bmp','.webp','.svg'};print(json.dumps({'slideshow_files':[os.path.join(f,x) for x in sorted(os.listdir(f)) if os.path.splitext(x)[1].lower() in exts]}))\""
+        );
+    }
+
+    Connections {
+        target: executable
+        function onNewData(source, data) {
+            if (source.indexOf("slideshow_files") !== -1) {
+                if (data["exit code"] === 0) {
+                    try {
+                        var result = JSON.parse(data["stdout"]);
+                        if (result.slideshow_files) {
+                            appletRoot.slideshowFiles = result.slideshow_files;
+                            if (appletRoot.slideshowFiles.length > 0) {
+                                appletRoot.slideshowIndex = 0;
+                                appletRoot.slideshowCurrentImage = appletRoot.slideshowFiles[0];
+                            }
+                        }
+                    } catch (e) {
+                        appletRoot.errorMessage = i18n("Could not parse slideshow directory listing.");
+                    }
+                } else {
+                    appletRoot.errorMessage = i18n("Could not read slideshow folder.");
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: Plasmoid.configuration
+        function onSlideshowFolderChanged() {
+            if (Plasmoid.configuration.bgMode === 3) {
+                loadSlideshowFiles();
+            }
+        }
+        function onBgModeChanged() {
+            if (Plasmoid.configuration.bgMode === 3) {
+                loadSlideshowFiles();
+            }
+        }
+        function onSelectedTimeZonesChanged() {
+            requestReadCache(true);
+        }
+        function onMainTimeZoneChanged() {
+            requestReadCache(true);
+        }
+    }
+}
