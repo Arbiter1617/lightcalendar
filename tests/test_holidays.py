@@ -47,4 +47,13 @@ class TestHolidaysAndTimezones(TempDataDirMixin, unittest.TestCase):
         self.assertGreater(len(tzs), 10)
         self.assertIn("tz", tzs[0])
         self.assertIn("region", tzs[0])
+        by_id = {t["id"]: t for t in tzs}
+        if "Asia/Kolkata" in by_id:
+            self.assertEqual(by_id["Asia/Kolkata"]["country"], "IN")
+            self.assertEqual(by_id["Asia/Kolkata"]["country_name"], "India")
+        if "Europe/London" in by_id:
+            self.assertEqual(by_id["Europe/London"]["country_name"], "United Kingdom")
+            self.assertIn("UK", by_id["Europe/London"]["search_terms"])
+        if "America/New_York" in by_id:
+            self.assertIn("United States", by_id["America/New_York"]["search_terms"])
 

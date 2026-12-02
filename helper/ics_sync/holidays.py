@@ -720,9 +720,46 @@ def _parse_iso6709_coord(s: str) -> tuple[float, float]:
         return 0.0, 0.0
 
 
+_COUNTRY_NAME_OVERRIDES: dict[str, str] = {
+    "GB": "United Kingdom",
+    "KR": "South Korea",
+    "KP": "North Korea",
+}
+
+_COUNTRY_ALIASES: dict[str, str] = {
+    "AE": "UAE",
+    "GB": "UK Britain Great Britain England Scotland Wales",
+    "KP": "Korea DPRK",
+    "KR": "Korea",
+    "RU": "Russian Federation",
+    "US": "USA America United States of America",
+}
+
+
+def _load_iso3166_countries() -> dict[str, str]:
+    """Load ISO 3166-1 alpha-2 country names from /usr/share/zoneinfo/iso3166.tab."""
+    iso_file = pathlib.Path("/usr/share/zoneinfo/iso3166.tab")
+    mapping: dict[str, str] = {}
+    if not iso_file.is_file():
+        return mapping
+    try:
+        with open(iso_file, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t", 1)
+                if len(parts) == 2:
+                    mapping[parts[0].strip().upper()] = parts[1].strip()
+    except OSError:
+        pass
+    return mapping
+
+
 def _list_timezones() -> list[dict[str, Any]]:
-    """Parse /usr/share/zoneinfo/zone1970.tab into a JSON-friendly list."""
+    """Parse /usr/share/zoneinfo/zone1970.tab and iso3166.tab into a JSON-friendly list."""
     zone_file = pathlib.Path("/usr/share/zoneinfo/zone1970.tab")
+    iso_names = _load_iso3166_countries()
     result: list[dict[str, Any]] = []
     now_utc = datetime.datetime.now(datetime.timezone.utc)
 
@@ -744,6 +781,8 @@ def _list_timezones() -> list[dict[str, Any]]:
                     "id": tz,
                     "tz": tz,
                     "country": "",
+                    "country_name": "",
+                    "search_terms": "",
                     "region": region,
                     "city": city.split("/")[-1],
                     "lat": 0.0,
@@ -762,10 +801,27 @@ def _list_timezones() -> list[dict[str, Any]]:
             parts = line.split("\t")
             if len(parts) < 3:
                 continue
-            countries = parts[0]
+            codes = [c.strip().upper() for c in parts[0].split(",") if c.strip()]
             coords = parts[1]
             tz_name = parts[2]
-            country = countries.split(",")[0]
+            comment = parts[3].strip() if len(parts) >= 4 else ""
+            country = codes[0] if codes else ""
+
+            primary_raw = iso_names.get(country, country)
+            country_name = _COUNTRY_NAME_OVERRIDES.get(country, primary_raw)
+
+            terms: list[str] = []
+            for c in codes:
+                terms.append(c)
+                if c in _COUNTRY_NAME_OVERRIDES:
+                    terms.append(_COUNTRY_NAME_OVERRIDES[c])
+                if c in iso_names:
+                    terms.append(iso_names[c])
+                if c in _COUNTRY_ALIASES:
+                    terms.append(_COUNTRY_ALIASES[c])
+            if comment:
+                terms.append(comment)
+
             lat, lon = _parse_iso6709_coord(coords)
             tz_parts = tz_name.split("/", 1)
             region = tz_parts[0] if len(tz_parts) > 1 else ""
@@ -775,6 +831,8 @@ def _list_timezones() -> list[dict[str, Any]]:
                 "id": tz_name,
                 "tz": tz_name,
                 "country": country,
+                "country_name": country_name,
+                "search_terms": " ".join(terms),
                 "region": region,
                 "city": city,
                 "lat": lat,
