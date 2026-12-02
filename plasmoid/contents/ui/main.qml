@@ -115,8 +115,8 @@ PlasmoidItem {
 
     hideOnWindowDeactivate: !isPinned
 
-    switchWidth: Kirigami.Units.gridUnit * 20
-    switchHeight: Kirigami.Units.gridUnit * 20
+    switchWidth: Math.max(740, Math.round(Kirigami.Units.gridUnit * 41))
+    switchHeight: Math.max(460, Math.round(Kirigami.Units.gridUnit * 25))
 
     Plasmoid.icon: "office-calendar"
 
