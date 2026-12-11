@@ -72,15 +72,262 @@ def _parse_attach_line(prop_line: str) -> str:
     return val
 
 
-def _parse_ics_datetime_ext(prop_line: str) -> tuple[datetime.datetime | None, bool, bool]:
+_WINDOWS_TO_IANA: dict[str, str] = {
+    "aus central standard time": "Australia/Darwin",
+    "aus eastern standard time": "Australia/Sydney",
+    "alaskan standard time": "America/Anchorage",
+    "arab standard time": "Asia/Riyadh",
+    "arabian standard time": "Asia/Dubai",
+    "atlantic standard time": "America/Halifax",
+    "canada central standard time": "America/Regina",
+    "cen. australia standard time": "Australia/Adelaide",
+    "central america standard time": "America/Guatemala",
+    "central asia standard time": "Asia/Almaty",
+    "central brazilian standard time": "America/Cuiaba",
+    "central europe standard time": "Europe/Budapest",
+    "central european standard time": "Europe/Warsaw",
+    "central pacific standard time": "Pacific/Guadalcanal",
+    "central standard time": "America/Chicago",
+    "china standard time": "Asia/Shanghai",
+    "coordinated universal time": "UTC",
+    "e. africa standard time": "Africa/Nairobi",
+    "e. australia standard time": "Australia/Brisbane",
+    "e. europe standard time": "Europe/Chisinau",
+    "e. south america standard time": "America/Sao_Paulo",
+    "eastern standard time": "America/New_York",
+    "egypt standard time": "Africa/Cairo",
+    "fle standard time": "Europe/Kiev",
+    "gmt standard time": "Europe/London",
+    "greenwich standard time": "Atlantic/Reykjavik",
+    "gtb standard time": "Europe/Bucharest",
+    "hawaiian standard time": "Pacific/Honolulu",
+    "india standard time": "Asia/Kolkata",
+    "iran standard time": "Asia/Tehran",
+    "israel standard time": "Asia/Jerusalem",
+    "korea standard time": "Asia/Seoul",
+    "mountain standard time": "America/Denver",
+    "new zealand standard time": "Pacific/Auckland",
+    "pacific sa standard time": "America/Santiago",
+    "pacific standard time": "America/Los_Angeles",
+    "pakistan standard time": "Asia/Karachi",
+    "romance standard time": "Europe/Paris",
+    "russian standard time": "Europe/Moscow",
+    "sa eastern standard time": "America/Cayenne",
+    "sa pacific standard time": "America/Bogota",
+    "sa western standard time": "America/La_Paz",
+    "se asia standard time": "Asia/Bangkok",
+    "singapore standard time": "Asia/Singapore",
+    "south africa standard time": "Africa/Johannesburg",
+    "sri lanka standard time": "Asia/Colombo",
+    "taipei standard time": "Asia/Taipei",
+    "tokyo standard time": "Asia/Tokyo",
+    "turkey standard time": "Europe/Istanbul",
+    "us eastern standard time": "America/Indiana/Indianapolis",
+    "us mountain standard time": "America/Phoenix",
+    "utc": "UTC",
+    "w. australia standard time": "Australia/Perth",
+    "w. central africa standard time": "Africa/Lagos",
+    "w. europe standard time": "Europe/Berlin",
+}
+
+_MEETING_URL_RE = re.compile(
+    r"https://(?:[a-z0-9\-]+\.)?(?:teams\.microsoft\.com/l/meetup-join|teams\.live\.com/meet|meet\.google\.com|zoom\.us/[jw])[^\s<>\"'\\]+",
+    re.I,
+)
+
+
+def _parse_utc_offset_tz(offset_str: str) -> datetime.tzinfo | None:
+    """Parse an ICS TZOFFSETTO/TZOFFSETFROM string like '+0530' or '-0400'."""
+    m = re.fullmatch(r"([+-])(\d{2})(\d{2})(?:\d{2})?", offset_str.strip())
+    if not m:
+        return None
+    sign = -1 if m.group(1) == "-" else 1
+    delta = datetime.timedelta(hours=int(m.group(2)), minutes=int(m.group(3)))
+    return datetime.timezone(sign * delta)
+
+
+def _resolve_ics_tz(tzid: str, vtz_offsets: dict[str, datetime.tzinfo] | None = None) -> datetime.tzinfo:
+    """Resolve an ICS TZID (IANA, Windows display name, or VTIMEZONE offset) to tzinfo."""
+    clean = tzid.strip().strip('"').strip("'")
+    if not clean:
+        return datetime.timezone.utc
+    mapped = _WINDOWS_TO_IANA.get(clean.lower(), clean)
+    try:
+        return zoneinfo.ZoneInfo(mapped)
+    except (KeyError, Exception):
+        pass
+    if vtz_offsets:
+        if clean in vtz_offsets:
+            return vtz_offsets[clean]
+        lower_clean = clean.lower()
+        for k, zi in vtz_offsets.items():
+            if k.lower() == lower_clean:
+                return zi
+    return datetime.timezone.utc
+
+
+def _extract_meeting_url(text: str) -> str:
+    """Extract a Teams, Google Meet, or Zoom HTTPS join link from free text if present."""
+    if not text:
+        return ""
+    m = _MEETING_URL_RE.search(text)
+    return m.group(0).rstrip(".,;)") if m else ""
+
+
+def _parse_hhmm(raw: str) -> tuple[int, int]:
+    """Parse 'HH:MM' into clamped (hour, minute), defaulting to (0, 0)."""
+    parts = str(raw or "").split(":")
+    if len(parts) == 2:
+        try:
+            h = max(0, min(23, int(parts[0])))
+            m = max(0, min(59, int(parts[1])))
+            return h, m
+        except ValueError:
+            pass
+    return 0, 0
+
+
+class BaseCalendarEvent:
+    """Common cache-projection template shared by ICS, alarm, local, holiday, and astro events."""
+
+    source_type: str = "ics"
+    default_feed_id: str = ""
+    default_feed_name: str = ""
+    default_color: str = "#1565c0"
+    default_all_day: bool = False
+
+    __slots__ = (
+        "master_uid",
+        "occ_date_str",
+        "title",
+        "color",
+        "feed_id",
+        "feed_name",
+        "is_all_day",
+        "start_utc",
+        "end_utc",
+        "repeats",
+        "repeat_freq",
+        "join_link",
+        "location",
+        "description",
+        "attachments",
+        "notifications",
+        "uid",
+    )
+
+    def __init__(
+        self,
+        *,
+        master_uid: str,
+        occ_date_str: str,
+        title: str,
+        color: str = "",
+        feed_id: str | None = None,
+        feed_name: str | None = None,
+        is_all_day: bool | None = None,
+        start_utc: int | None = None,
+        end_utc: int | None = None,
+        repeats: bool = False,
+        repeat_freq: str = "",
+        join_link: str = "",
+        location: str = "",
+        description: str = "",
+        attachments: list[dict[str, str]] | None = None,
+        notifications: list[int] | None = None,
+        uid: str | None = None,
+    ) -> None:
+        self.master_uid = master_uid
+        self.occ_date_str = occ_date_str
+        self.title = title
+        self.color = color or self.default_color
+        self.feed_id = self.default_feed_id if feed_id is None else feed_id
+        self.feed_name = self.default_feed_name if feed_name is None else feed_name
+        self.is_all_day = self.default_all_day if is_all_day is None else is_all_day
+        self.start_utc = start_utc
+        self.end_utc = end_utc
+        self.repeats = repeats
+        self.repeat_freq = repeat_freq
+        self.join_link = join_link
+        self.location = location
+        self.description = description
+        self.attachments = attachments if attachments is not None else []
+        self.notifications = notifications if notifications is not None else []
+        self.uid = uid or (f"{master_uid}:{occ_date_str}" if repeats else master_uid)
+
+    def to_cache_dict(self, tz_name: str | None = None) -> dict[str, Any]:
+        """Project this event occurrence into the compact IPC cache dictionary."""
+        if self.is_all_day or self.start_utc is None or self.end_utc is None:
+            s_utc, e_utc = None, None
+            start_time, end_time = "", ""
+            raw_start, raw_end, sort_key = "00:00", "00:00", "00:00"
+        else:
+            s_utc, e_utc = self.start_utc, self.end_utc
+            start_time, raw_start, sort_key = utils._epoch_to_display(s_utc, tz_name)
+            end_time, raw_end, _ = utils._epoch_to_display(e_utc, tz_name)
+
+        return {
+            "uid": self.uid,
+            "master_uid": self.master_uid,
+            "source_type": self.source_type,
+            "feed_id": self.feed_id,
+            "feed_name": self.feed_name,
+            "color": self.color,
+            "title": self.title,
+            "date": self.occ_date_str,
+            "start_utc": s_utc,
+            "end_utc": e_utc,
+            "start_time": start_time,
+            "end_time": end_time,
+            "raw_start": raw_start,
+            "raw_end": raw_end,
+            "sort_key": sort_key,
+            "is_all_day": self.is_all_day,
+            "repeats": self.repeats,
+            "repeat_freq": self.repeat_freq,
+            "join_link": self.join_link,
+            "location": self.location,
+            "description": self.description,
+            "attachments": self.attachments,
+            "notifications": self.notifications,
+        }
+
+
+class ICSEvent(BaseCalendarEvent):
+    """Remote or imported iCalendar event occurrence."""
+
+    source_type = "ics"
+
+
+class AlarmEvent(ICSEvent):
+    """User-configured alarm backed by alarms.ics."""
+
+    source_type = "alarm"
+    default_feed_id = "alarms"
+    default_feed_name = "Alarms"
+    default_color = "#c62828"
+
+
+class LocalEvent(BaseCalendarEvent):
+    """User-created local calendar event stored in local_events.json."""
+
+    source_type = "local"
+    default_feed_id = "local"
+    default_feed_name = "Local"
+
+
+def _parse_ics_datetime_ext(
+    prop_line: str,
+    vtz_offsets: dict[str, datetime.tzinfo] | None = None,
+) -> tuple[datetime.datetime | None, bool, bool]:
     """
     Parse a DTSTART / DTEND / EXDATE property line.
 
     Returns (datetime_utc_or_naive, is_all_day, is_floating).
-    - VALUE=DATE  → (naive date at midnight, True, False)
-    - TZID=…      → (UTC datetime, False, False)
-    - trailing Z  → (UTC datetime, False, False)
-    - bare        → (naive wall-clock datetime, False, True)
+    - VALUE=DATE  -> (naive date at midnight, True, False)
+    - TZID=...    -> (UTC datetime, False, False)
+    - trailing Z  -> (UTC datetime, False, False)
+    - bare        -> (naive wall-clock datetime, False, True)
     """
     if ":" not in prop_line:
         return None, False, False
@@ -92,9 +339,9 @@ def _parse_ics_datetime_ext(prop_line: str) -> tuple[datetime.datetime | None, b
     for p in params_raw:
         if "=" in p:
             k, _, v = p.partition("=")
-            params[k.upper()] = v
+            params[k.upper()] = v.strip().strip('"')
 
-    # VALUE=DATE → all-day, floating
+    # VALUE=DATE -> all-day, floating
     if params.get("VALUE", "").upper() == "DATE" or (len(value) == 8 and value.isdigit()):
         try:
             d = datetime.date(int(value[:4]), int(value[4:6]), int(value[6:8]))
@@ -120,24 +367,23 @@ def _parse_ics_datetime_ext(prop_line: str) -> tuple[datetime.datetime | None, b
 
     tzid = params.get("TZID", "")
     if tzid:
-        try:
-            zi = zoneinfo.ZoneInfo(tzid)
-            dt = dt.replace(tzinfo=zi).astimezone(datetime.timezone.utc)
-            return dt, False, False
-        except (KeyError, Exception):
-            return dt.replace(tzinfo=datetime.timezone.utc), False, False
+        zi = _resolve_ics_tz(tzid, vtz_offsets)
+        return dt.replace(tzinfo=zi).astimezone(datetime.timezone.utc), False, False
 
     # Bare (no Z, no TZID): floating wall-clock time
     return dt, False, True
 
 
-def _parse_ics_datetime(prop_line: str) -> tuple[datetime.datetime | None, bool]:
+def _parse_ics_datetime(
+    prop_line: str,
+    vtz_offsets: dict[str, datetime.tzinfo] | None = None,
+) -> tuple[datetime.datetime | None, bool]:
     """
     Parse a DTSTART / DTEND / EXDATE property line.
 
     Returns (datetime_utc_or_naive, is_all_day).
     """
-    dt, is_all_day, is_floating = _parse_ics_datetime_ext(prop_line)
+    dt, is_all_day, is_floating = _parse_ics_datetime_ext(prop_line, vtz_offsets)
     if dt is not None and is_floating and dt.tzinfo is None:
         return dt.replace(tzinfo=datetime.timezone.utc), is_all_day
     return dt, is_all_day
@@ -315,12 +561,17 @@ def _expand_rrule(
 def parse_ics_file(ics_text: str) -> list[dict[str, Any]]:
     """
     Parse an ICS file body and return a list of raw event dicts.
-    Handles VEVENT, RRULE, EXDATE, RECURRENCE-ID, VALARM, and VTIMEZONE awareness.
+    Handles VEVENT, RRULE, EXDATE, RECURRENCE-ID, VALARM, and VTIMEZONE offsets.
     """
     ics_text = _unfold_ics(ics_text)
     lines = ics_text.splitlines()
 
     events: list[dict[str, Any]] = []
+    vtz_offsets: dict[str, datetime.tzinfo] = {}
+    in_vtimezone = False
+    vtz_id = ""
+    vtz_sub = ""
+    vtz_std_offset: datetime.tzinfo | None = None
     in_vevent = False
     in_valarm = False
     current: dict[str, Any] = {}
@@ -330,6 +581,35 @@ def parse_ics_file(ics_text: str) -> list[dict[str, Any]]:
         stripped = line.strip()
         upper = stripped.upper()
 
+        if upper == "BEGIN:VTIMEZONE":
+            in_vtimezone = True
+            vtz_id = ""
+            vtz_sub = ""
+            vtz_std_offset = None
+            continue
+        if upper == "END:VTIMEZONE":
+            if vtz_id and vtz_std_offset is not None:
+                vtz_offsets[vtz_id] = vtz_std_offset
+            in_vtimezone = False
+            continue
+        if in_vtimezone and not in_vevent:
+            if upper in ("BEGIN:STANDARD", "BEGIN:DAYLIGHT"):
+                vtz_sub = upper[6:]
+                continue
+            if upper in ("END:STANDARD", "END:DAYLIGHT"):
+                vtz_sub = ""
+                continue
+            prop_vtz = upper.split(":")[0].split(";")[0]
+            if prop_vtz == "TZID" and not vtz_sub:
+                _, _, val = stripped.partition(":")
+                vtz_id = val.strip().strip('"')
+            elif prop_vtz == "TZOFFSETTO" and (vtz_sub == "STANDARD" or vtz_std_offset is None):
+                _, _, val = stripped.partition(":")
+                parsed_off = _parse_utc_offset_tz(val)
+                if parsed_off is not None:
+                    vtz_std_offset = parsed_off
+            continue
+
         if upper == "BEGIN:VEVENT":
             in_vevent = True
             current = {}
@@ -338,6 +618,10 @@ def parse_ics_file(ics_text: str) -> list[dict[str, Any]]:
         if upper == "END:VEVENT":
             in_vevent = False
             current["alarms"] = alarms
+            if not current.get("url"):
+                found_url = _extract_meeting_url(current.get("location", "")) or _extract_meeting_url(current.get("description", ""))
+                if found_url:
+                    current["url"] = found_url
             events.append(current)
             current = {}
             alarms = []
@@ -363,14 +647,14 @@ def parse_ics_file(ics_text: str) -> list[dict[str, Any]]:
         prop_upper = upper.split(":")[0].split(";")[0]
 
         if prop_upper == "DTSTART":
-            dt, is_allday, is_floating = _parse_ics_datetime_ext(stripped)
+            dt, is_allday, is_floating = _parse_ics_datetime_ext(stripped, vtz_offsets)
             if dt is not None and is_floating and dt.tzinfo is None:
                 dt = dt.replace(tzinfo=datetime.timezone.utc)
             current["dtstart"] = dt
             current["is_all_day"] = is_allday
             current["is_floating"] = is_floating
         elif prop_upper == "DTEND":
-            dt, _, is_floating_end = _parse_ics_datetime_ext(stripped)
+            dt, _, is_floating_end = _parse_ics_datetime_ext(stripped, vtz_offsets)
             if dt is not None and is_floating_end and dt.tzinfo is None:
                 dt = dt.replace(tzinfo=datetime.timezone.utc)
             current["dtend"] = dt
@@ -386,8 +670,11 @@ def parse_ics_file(ics_text: str) -> list[dict[str, Any]]:
             current["location"] = _ics_unescape(val)
         elif prop_upper == "URL":
             _, _, val = stripped.partition(":")
-            # URL values may contain colons after the scheme
-            current["url"] = val if ":" not in val else stripped.split(":", 1)[1]
+            current["url"] = val.strip()
+        elif prop_upper == "X-MICROSOFT-SKYPETEAMSMEETINGURL" and not current.get("url"):
+            _, _, val = stripped.partition(":")
+            if val.strip():
+                current["url"] = val.strip()
         elif prop_upper == "COLOR":
             _, _, val = stripped.partition(":")
             current["color"] = val.strip()
@@ -403,17 +690,31 @@ def parse_ics_file(ics_text: str) -> list[dict[str, Any]]:
             current["rrule"] = _parse_rrule(val)
             current["rrule_raw"] = val
         elif prop_upper == "EXDATE":
-            dt, _ = _parse_ics_datetime(stripped)
+            dt, _ = _parse_ics_datetime(stripped, vtz_offsets)
             if dt:
                 current.setdefault("exdates", []).append(dt.date().isoformat() if hasattr(dt, "date") else "")
         elif prop_upper == "RECURRENCE-ID":
-            dt, _ = _parse_ics_datetime(stripped)
+            dt, _ = _parse_ics_datetime(stripped, vtz_offsets)
             current["recurrence_id"] = dt
 
     return events
 
 
 # ICS to cache-event conversion
+
+def _to_utc_epoch(
+    dt: datetime.datetime,
+    is_floating: bool,
+    floating_as_local: bool,
+    tz_name: str | None,
+) -> int:
+    """Convert an ICS naive/aware datetime to a UTC epoch timestamp."""
+    if floating_as_local and is_floating:
+        aware = dt.replace(tzinfo=utils._resolve_tzinfo(tz_name)).astimezone(datetime.timezone.utc)
+    else:
+        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.timezone.utc)
+    return int(aware.timestamp())
+
 
 def _ics_events_to_cache(
     raw_events: list[dict[str, Any]],
@@ -424,6 +725,7 @@ def _ics_events_to_cache(
     floating_as_local: bool = False,
     range_start: datetime.date | None = None,
     range_end: datetime.date | None = None,
+    event_cls: type[BaseCalendarEvent] = ICSEvent,
 ) -> list[dict[str, Any]]:
     """Convert parsed ICS events to cache-format dicts, expanding recurrences."""
     def_start, def_end = config.default_window()
@@ -462,122 +764,59 @@ def _ics_events_to_cache(
         exdates = set(ev.get("exdates", []))
         alarms = ev.get("alarms", [])
 
-        # Duration for recurring events
         duration_secs = 0
         if dtstart and dtend:
             d1 = dtstart if dtstart.tzinfo else dtstart.replace(tzinfo=datetime.timezone.utc)
             d2 = dtend if dtend.tzinfo else dtend.replace(tzinfo=datetime.timezone.utc)
-            duration_secs = int((d2 - d1).total_seconds())
-        if duration_secs < 0:
-            duration_secs = 0
+            duration_secs = max(0, int((d2 - d1).total_seconds()))
 
-        # Gather occurrence datetimes
         if rrule and rrule.get("freq"):
             occurrences = _expand_rrule(dtstart, is_all_day, rrule, exdates, range_start, range_end)
         else:
             ev_date = dtstart.date() if hasattr(dtstart, "date") else dtstart
-            if range_start <= ev_date <= range_end and ev_date.isoformat() not in exdates:
-                occurrences = [dtstart]
-            else:
-                occurrences = []
+            occurrences = [dtstart] if (range_start <= ev_date <= range_end and ev_date.isoformat() not in exdates) else []
+
+        has_rrule = bool(rrule and rrule.get("freq"))
+        repeat_freq = rrule.get("freq", "") if has_rrule else ""
 
         for occ_dt in occurrences:
             occ_date = occ_dt.date() if hasattr(occ_dt, "date") else occ_dt
             occ_date_str = occ_date.isoformat()
 
-            # Check if there's a RECURRENCE-ID override for this occurrence
             override = overrides.get((uid, occ_date_str))
-            if override:
-                occ_ev = override
-                occ_dtstart = occ_ev.get("dtstart", occ_dt)
-                occ_dtend = occ_ev.get("dtend")
-                occ_summary = occ_ev.get("summary", summary)
-                occ_desc = occ_ev.get("description", description)
-                occ_loc = occ_ev.get("location", location)
-                occ_url = occ_ev.get("url", url)
-                occ_allday = occ_ev.get("is_all_day", is_all_day)
-                occ_floating = occ_ev.get("is_floating", is_floating)
-                occ_alarms = occ_ev.get("alarms", alarms)
-                occ_color = occ_ev.get("color") or ev_color
-                occ_attachments = _normalize_attachments(occ_ev.get("attachments", [])) or attachments
-            else:
-                occ_dtstart = occ_dt
-                occ_dtend = None
-                occ_summary = summary
-                occ_desc = description
-                occ_loc = location
-                occ_url = url
-                occ_allday = is_all_day
-                occ_floating = is_floating
-                occ_alarms = alarms
-                occ_color = ev_color
-                occ_attachments = attachments
+            src = override or {}
+            occ_dtstart = src.get("dtstart", occ_dt)
+            occ_dtend = src.get("dtend")
+            occ_floating = src.get("is_floating", is_floating)
+            occ_allday = src.get("is_all_day", is_all_day)
 
-            # Compute UTC epochs
-            if occ_allday:
-                start_utc = None
-                end_utc = None
-                start_time_display = ""
-                end_time_display = ""
-                raw_start = "00:00"
-                raw_end = "00:00"
-                sort_key = "00:00"
-            else:
-                if floating_as_local and occ_floating:
-                    local_zi = utils._resolve_tzinfo(tz_name)
-                    occ_aware = occ_dtstart.replace(tzinfo=local_zi).astimezone(datetime.timezone.utc)
-                else:
-                    occ_aware = occ_dtstart
-                    if occ_aware.tzinfo is None:
-                        occ_aware = occ_aware.replace(tzinfo=datetime.timezone.utc)
-                start_utc = int(occ_aware.timestamp())
-
+            start_utc: int | None = None
+            end_utc: int | None = None
+            if not occ_allday:
+                start_utc = _to_utc_epoch(occ_dtstart, occ_floating, floating_as_local, tz_name)
                 if occ_dtend:
-                    if floating_as_local and occ_floating:
-                        local_zi = utils._resolve_tzinfo(tz_name)
-                        end_aware = occ_dtend.replace(tzinfo=local_zi).astimezone(datetime.timezone.utc)
-                    else:
-                        end_aware = occ_dtend
-                        if end_aware.tzinfo is None:
-                            end_aware = end_aware.replace(tzinfo=datetime.timezone.utc)
-                    end_utc = int(end_aware.timestamp())
-                elif dtend is not None:
-                    end_utc = start_utc + duration_secs
+                    end_utc = _to_utc_epoch(occ_dtend, occ_floating, floating_as_local, tz_name)
                 else:
-                    end_utc = start_utc + 3600  # default 1h
+                    end_utc = start_utc + (duration_secs if dtend is not None else 3600)
 
-                start_time_display, raw_start, sort_key = utils._epoch_to_display(start_utc, tz_name)
-                end_time_display, raw_end, _ = utils._epoch_to_display(end_utc, tz_name)
-
-            has_rrule = bool(rrule and rrule.get("freq"))
-            repeat_freq = rrule.get("freq", "") if has_rrule else ""
-            occurrence_uid = f"{uid}:{occ_date_str}" if has_rrule else uid
-
-            result.append({
-                "uid": occurrence_uid,
-                "master_uid": uid,
-                "source_type": "ics",
-                "feed_id": feed_id,
-                "feed_name": feed_name,
-                "color": occ_color,
-                "title": occ_summary,
-                "date": occ_date_str,
-                "start_utc": start_utc,
-                "end_utc": end_utc,
-                "start_time": start_time_display,
-                "end_time": end_time_display,
-                "raw_start": raw_start,
-                "raw_end": raw_end,
-                "sort_key": sort_key,
-                "is_all_day": occ_allday,
-                "repeats": has_rrule,
-                "repeat_freq": repeat_freq,
-                "join_link": occ_url,
-                "location": occ_loc,
-                "description": occ_desc,
-                "attachments": occ_attachments,
-                "notifications": occ_alarms if occ_alarms else [],
-            })
+            result.append(event_cls(
+                master_uid=uid,
+                occ_date_str=occ_date_str,
+                feed_id=feed_id,
+                feed_name=feed_name,
+                color=src.get("color") or ev_color,
+                title=src.get("summary", summary),
+                is_all_day=occ_allday,
+                start_utc=start_utc,
+                end_utc=end_utc,
+                repeats=has_rrule,
+                repeat_freq=repeat_freq,
+                join_link=src.get("url", url),
+                location=src.get("location", location),
+                description=src.get("description", description),
+                attachments=(_normalize_attachments(src.get("attachments", [])) if override else attachments) or attachments,
+                notifications=src.get("alarms", alarms) or [],
+            ).to_cache_dict(tz_name))
 
     return result
 
@@ -599,118 +838,55 @@ def _local_events_to_cache(
 
     for ev in local_events:
         master_uid = ev.get("uid", "")
-        title = ev.get("title", ev.get("summary", ""))
-        color = ev.get("color", "#1565c0")
         date_str = ev.get("date", "")
-        repeats = ev.get("repeats", False)
-        repeat_freq = ev.get("repeat_freq", ev.get("rrule_freq", ""))
-        is_all_day = ev.get("all_day", ev.get("is_all_day", False))
-        raw_start = ev.get("start", ev.get("raw_start", "00:00"))
-        raw_end = ev.get("end", ev.get("raw_end", "00:00"))
-        join_link = ev.get("join_link", "")
-        location = ev.get("location", "")
-        description = ev.get("description", "")
-        attachments = _normalize_attachments(ev.get("attachments", []))
-        notifications = ev.get("notifications", [])
-        exdates = set(ev.get("exdates", []))
-
         base_date = utils._parse_date(date_str)
         if base_date is None:
             continue
 
-        # Compute occurrences
+        repeats = ev.get("repeats", False)
+        repeat_freq = ev.get("repeat_freq", ev.get("rrule_freq", ""))
+        is_all_day = ev.get("all_day", ev.get("is_all_day", False))
+        exdates = set(ev.get("exdates", []))
+
+        h_s, m_s = (0, 0) if is_all_day else _parse_hhmm(ev.get("start", ev.get("raw_start", "00:00")))
+        h_e, m_e = (0, 0) if is_all_day else _parse_hhmm(ev.get("end", ev.get("raw_end", "00:00")))
+
+        base_dt = datetime.datetime(base_date.year, base_date.month, base_date.day, h_s, m_s)
         if repeats and repeat_freq:
-            rrule = {"freq": repeat_freq.upper(), "interval": 1}
-            if is_all_day:
-                base_dt = datetime.datetime(base_date.year, base_date.month, base_date.day)
-            else:
-                h, m = 0, 0
-                parts = raw_start.split(":")
-                if len(parts) == 2:
-                    try:
-                        h, m = int(parts[0]), int(parts[1])
-                    except ValueError:
-                        pass
-                base_dt = datetime.datetime(base_date.year, base_date.month, base_date.day, h, m)
-            occ_dts = _expand_rrule(base_dt, is_all_day, rrule, exdates, range_start, range_end)
+            occ_dts = _expand_rrule(base_dt, is_all_day, {"freq": repeat_freq.upper(), "interval": 1}, exdates, range_start, range_end)
+        elif range_start <= base_date <= range_end and date_str not in exdates:
+            occ_dts = [base_dt]
         else:
-            if range_start <= base_date <= range_end and date_str not in exdates:
-                if is_all_day:
-                    occ_dts = [datetime.datetime(base_date.year, base_date.month, base_date.day)]
-                else:
-                    h, m = 0, 0
-                    parts = raw_start.split(":")
-                    if len(parts) == 2:
-                        try:
-                            h, m = int(parts[0]), int(parts[1])
-                        except ValueError:
-                            pass
-                    occ_dts = [datetime.datetime(base_date.year, base_date.month, base_date.day, h, m)]
-            else:
-                occ_dts = []
+            occ_dts = []
+
+        attachments = _normalize_attachments(ev.get("attachments", []))
+        notifications = ev.get("notifications", [])
 
         for occ_dt in occ_dts:
             occ_date = occ_dt.date()
-            occ_date_str = occ_date.isoformat()
-
-            if is_all_day:
-                start_utc = None
-                end_utc = None
-                st_display = ""
-                et_display = ""
-                sort_key = "00:00"
-                r_start = "00:00"
-                r_end = "00:00"
-            else:
-                h_s, m_s = 0, 0
-                parts = raw_start.split(":")
-                if len(parts) == 2:
-                    try:
-                        h_s, m_s = int(parts[0]), int(parts[1])
-                    except ValueError:
-                        pass
-                h_e, m_e = 0, 0
-                parts = raw_end.split(":")
-                if len(parts) == 2:
-                    try:
-                        h_e, m_e = int(parts[0]), int(parts[1])
-                    except ValueError:
-                        pass
-
+            start_utc: int | None = None
+            end_utc: int | None = None
+            if not is_all_day:
                 start_local = datetime.datetime(occ_date.year, occ_date.month, occ_date.day, h_s, m_s, tzinfo=local_zi)
                 end_local = datetime.datetime(occ_date.year, occ_date.month, occ_date.day, h_e, m_e, tzinfo=local_zi)
                 start_utc = int(start_local.astimezone(datetime.timezone.utc).timestamp())
                 end_utc = int(end_local.astimezone(datetime.timezone.utc).timestamp())
 
-                st_display, r_start, sort_key = utils._epoch_to_display(start_utc, tz_name)
-                et_display, r_end, _ = utils._epoch_to_display(end_utc, tz_name)
-
-            occ_uid = f"{master_uid}:{occ_date_str}" if repeats else master_uid
-
-            result.append({
-                "uid": occ_uid,
-                "master_uid": master_uid,
-                "source_type": "local",
-                "feed_id": "local",
-                "feed_name": "Local",
-                "color": color,
-                "title": title,
-                "date": occ_date_str,
-                "start_utc": start_utc,
-                "end_utc": end_utc,
-                "start_time": st_display if not is_all_day else "",
-                "end_time": et_display if not is_all_day else "",
-                "raw_start": r_start if not is_all_day else "00:00",
-                "raw_end": r_end if not is_all_day else "00:00",
-                "sort_key": sort_key,
-                "is_all_day": is_all_day,
-                "repeats": repeats,
-                "repeat_freq": repeat_freq.upper() if repeat_freq else "",
-                "join_link": join_link,
-                "location": location,
-                "description": description,
-                "attachments": attachments,
-                "notifications": notifications,
-            })
+            result.append(LocalEvent(
+                master_uid=master_uid,
+                occ_date_str=occ_date.isoformat(),
+                color=ev.get("color", "#1565c0"),
+                title=ev.get("title", ev.get("summary", "")),
+                is_all_day=is_all_day,
+                start_utc=start_utc,
+                end_utc=end_utc,
+                repeats=repeats,
+                repeat_freq=repeat_freq.upper() if repeat_freq else "",
+                join_link=ev.get("join_link", ""),
+                location=ev.get("location", ""),
+                description=ev.get("description", ""),
+                attachments=attachments,
+                notifications=notifications,
+            ).to_cache_dict(tz_name))
 
     return result

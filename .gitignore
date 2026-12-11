@@ -9,6 +9,10 @@ __pycache__/
 .venv/
 venv/
 
+# Build / Package artifacts
+dist/
+*.plasmoid
+
 # KDE / Editor / OS
 .directory
 *.swp

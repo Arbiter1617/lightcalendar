@@ -104,13 +104,17 @@ function validHexOrFallback(hexStr, fallback) {
 function isValidUrl(rawUrl, allowLocalPath) {
     var s = String(rawUrl || "").trim();
     if (!s) return false;
+    var low = s.toLowerCase();
     if (allowLocalPath && (s.indexOf("/") === 0 || s.indexOf("~/") === 0)) {
         return s.length > 1;
     }
-    if (s.indexOf("http://") === 0 || s.indexOf("https://") === 0) {
+    if (low.indexOf("http://") === 0 || low.indexOf("https://") === 0) {
         return s.length > 8 && s.indexOf(" ") === -1;
     }
-    if (s.indexOf("file://") === 0) {
+    if (allowLocalPath && (low.indexOf("webcal://") === 0 || low.indexOf("webcals://") === 0)) {
+        return s.length > 10 && s.indexOf(" ") === -1;
+    }
+    if (low.indexOf("file://") === 0) {
         return s.length > 8;
     }
     return false;
@@ -153,8 +157,38 @@ var _MONTHS_FULL = [
 var _DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 var _DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-function _pad2(n) {
+function pad2(n) {
     return n < 10 ? "0" + n : String(n);
+}
+
+function toBase64(text) {
+    var raw = String(text || "");
+    try {
+        return Qt.btoa(unescape(encodeURIComponent(raw)));
+    } catch (e) {
+        return Qt.btoa(raw);
+    }
+}
+
+function formatCountdownMs(ms, showZero) {
+    if (ms <= 0 && !showZero) return "00:00";
+    var totalSecs = Math.ceil(Math.max(0, ms) / 1000);
+    var s = totalSecs % 60;
+    var m = Math.floor(totalSecs / 60) % 60;
+    var h = Math.floor(totalSecs / 3600);
+    return h > 0 ? (pad2(h) + ":" + pad2(m) + ":" + pad2(s)) : (pad2(m) + ":" + pad2(s));
+}
+
+function formatStopwatchMs(ms) {
+    var totalCs = Math.floor(Math.max(0, ms) / 10);
+    var cs = totalCs % 100;
+    var secs = Math.floor(totalCs / 100) % 60;
+    var mins = Math.floor(totalCs / 6000) % 60;
+    var hrs = Math.floor(totalCs / 360000);
+    if (hrs > 0) {
+        return pad2(hrs) + ":" + pad2(mins) + ":" + pad2(secs) + "." + pad2(cs);
+    }
+    return pad2(mins) + ":" + pad2(secs) + "." + pad2(cs);
 }
 
 // Deterministic Qt-style format renderer without local OS timezone leakage.
@@ -180,22 +214,22 @@ function formatEpochInTz(utcEpochSec, offsetSec, qtFmt) {
         /yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|AP|ap/g,
         function(tok) {
             if (tok === "yyyy") return String(p.year);
-            if (tok === "yy") return _pad2(p.year % 100);
+            if (tok === "yy") return pad2(p.year % 100);
             if (tok === "MMMM") return _MONTHS_FULL[p.month];
             if (tok === "MMM") return _MONTHS_SHORT[p.month];
-            if (tok === "MM") return _pad2(p.month + 1);
+            if (tok === "MM") return pad2(p.month + 1);
             if (tok === "M") return String(p.month + 1);
             if (tok === "dddd") return _DAYS_FULL[p.dow];
             if (tok === "ddd") return _DAYS_SHORT[p.dow];
-            if (tok === "dd") return _pad2(p.day);
+            if (tok === "dd") return pad2(p.day);
             if (tok === "d") return String(p.day);
-            if (tok === "HH") return _pad2(h24);
+            if (tok === "HH") return pad2(h24);
             if (tok === "H") return String(h24);
-            if (tok === "hh") return _pad2(hasAmPm ? h12 : h24);
+            if (tok === "hh") return pad2(hasAmPm ? h12 : h24);
             if (tok === "h") return String(hasAmPm ? h12 : h24);
-            if (tok === "mm") return _pad2(p.minutes);
+            if (tok === "mm") return pad2(p.minutes);
             if (tok === "m") return String(p.minutes);
-            if (tok === "ss") return _pad2(p.seconds);
+            if (tok === "ss") return pad2(p.seconds);
             if (tok === "s") return String(p.seconds);
             if (tok === "AP") return ampmUpper;
             if (tok === "ap") return ampmLower;

@@ -16,33 +16,25 @@ import "../components"
 Item {
     id: pomoView
 
-    property string phase: "focus" // "focus" | "short_break" | "long_break"
-    property string status: "idle" // "idle" | "running" | "paused"
-    property int focusMin: 25
-    property int shortBreakMin: 5
-    property int longBreakMin: 15
-    property int longBreakEvery: 4
-    property int completedFocus: 0
-    property int totalCompleted: 0
-    property bool autoAdvance: false
-    property double endEpochMs: 0
-    property double remainingMs: 25 * 60 * 1000
-    property int clockTick: 0
-
-    required property color accentCol
-    required property color textCol
-    required property color subTextCol
-    required property color bgCol
-    required property string fontFamily
+    required property var root
     property int cornerRadius: 8
 
-    signal startOrResumeRequested()
-    signal pauseRequested()
-    signal resetRequested()
-    signal skipPhaseRequested()
-    signal phaseSelected(string nextPhase)
-    signal settingsChanged(int focusMins, int shortMins, int longMins, bool autoNext)
     signal backRequested()
+
+    readonly property string phase: root.pomodoroPhase
+    readonly property string status: root.pomodoroStatus
+    readonly property int focusMin: root.pomodoroFocusMin
+    readonly property int shortBreakMin: root.pomodoroShortBreakMin
+    readonly property int longBreakMin: root.pomodoroLongBreakMin
+    readonly property int longBreakEvery: root.pomodoroLongBreakEvery
+    readonly property int completedFocus: root.pomodoroCompletedFocus
+    readonly property int totalCompleted: root.pomodoroTotalCompleted
+    readonly property bool autoAdvance: root.pomodoroAutoAdvance
+    readonly property color accentCol: root.accentCol
+    readonly property color textCol: root.textCol
+    readonly property color subTextCol: root.subTextCol
+    readonly property color bgCol: root.bgCol
+    readonly property string fontFamily: root.fontFamily
 
     readonly property color safeAccentText: ThemeUtils.accentText(accentCol, bgCol)
 
@@ -53,25 +45,17 @@ Item {
     }
 
     readonly property real liveRemainingMs: {
-        var _t = pomoView.clockTick;
-        if (pomoView.status === "running" && pomoView.endEpochMs > 0) {
-            return Math.max(0, pomoView.endEpochMs - Date.now());
+        var _t = root.clockTick;
+        if (status === "running" && root.pomodoroEndEpochMs > 0) {
+            return Math.max(0, root.pomodoroEndEpochMs - Date.now());
         }
-        return Math.max(0, pomoView.remainingMs);
+        return Math.max(0, root.pomodoroRemainingMs);
     }
 
     readonly property real progressFraction: {
         var total = pomoView.currentPhaseTotalMs;
         if (total <= 0) return 0;
         return Math.min(1, Math.max(0, (total - liveRemainingMs) / total));
-    }
-
-    function formatMMSS(ms) {
-        var totalSecs = Math.ceil(Math.max(0, ms) / 1000);
-        var mins = Math.floor(totalSecs / 60);
-        var secs = totalSecs % 60;
-        var pad = function(n) { return n < 10 ? ("0" + n) : String(n); };
-        return pad(mins) + ":" + pad(secs);
     }
 
     function commitDurations() {
@@ -81,38 +65,30 @@ Item {
         focusBox.text = String(f);
         shortBox.text = String(s);
         longBox.text = String(l);
-        pomoView.settingsChanged(f, s, l, autoAdvanceCheck.checked);
+        root.updatePomodoroSettings(f, s, l, autoAdvanceCheck.checked);
     }
 
     onFocusMinChanged: if (!focusBox.inputFocused) focusBox.text = String(focusMin)
     onShortBreakMinChanged: if (!shortBox.inputFocused) shortBox.text = String(shortBreakMin)
     onLongBreakMinChanged: if (!longBox.inputFocused) longBox.text = String(longBreakMin)
 
-    component PhaseChip: QQC2.AbstractButton {
+    component PhaseChip: ThemedButtonBase {
         id: chip
         property string targetPhase: "focus"
         property bool activePhase: pomoView.phase === targetPhase
+        theme: pomoView
         Layout.fillWidth: true
         implicitHeight: 44
-        activeFocusOnTab: true
-        focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.PageTab
         Accessible.name: text
         Accessible.selected: activePhase
-        onClicked: pomoView.phaseSelected(targetPhase)
-        Keys.onReturnPressed: function(event) { event.accepted = true; pomoView.phaseSelected(targetPhase); }
-        Keys.onEnterPressed: function(event) { event.accepted = true; pomoView.phaseSelected(targetPhase); }
-
-        background: Rectangle {
-            radius: 6
-            color: chip.activePhase
-                ? Qt.rgba(pomoView.accentCol.r, pomoView.accentCol.g, pomoView.accentCol.b, 0.22)
-                : Qt.rgba(pomoView.textCol.r, pomoView.textCol.g, pomoView.textCol.b, chip.hovered ? 0.14 : 0.06)
-            border.width: chip.activeFocus ? 2 : 1
-            border.color: chip.activeFocus
-                ? pomoView.textCol
-                : (chip.activePhase ? pomoView.accentCol : Qt.rgba(pomoView.textCol.r, pomoView.textCol.g, pomoView.textCol.b, 0.28))
-        }
+        bgColor: chip.activePhase
+            ? Qt.rgba(pomoView.accentCol.r, pomoView.accentCol.g, pomoView.accentCol.b, 0.22)
+            : Qt.rgba(pomoView.textCol.r, pomoView.textCol.g, pomoView.textCol.b, chip.hovered ? 0.14 : 0.06)
+        borderColor: chip.activeFocus
+            ? pomoView.textCol
+            : (chip.activePhase ? pomoView.accentCol : Qt.rgba(pomoView.textCol.r, pomoView.textCol.g, pomoView.textCol.b, 0.28))
+        onClicked: root.selectPomodoroPhase(targetPhase)
 
         contentItem: PlasmaComponents3.Label {
             textFormat: Text.PlainText
@@ -125,8 +101,6 @@ Item {
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
-
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
     }
 
     component IntervalInput: RowLayout {
@@ -234,7 +208,7 @@ Item {
                 PlasmaComponents3.Label {
                     Layout.alignment: Qt.AlignHCenter
                     textFormat: Text.PlainText
-                    text: pomoView.formatMMSS(pomoView.liveRemainingMs)
+                    text: ThemeUtils.formatCountdownMs(pomoView.liveRemainingMs, true)
                     font.family: "monospace"
                     font.pixelSize: 34
                     font.bold: true
@@ -266,46 +240,34 @@ Item {
 
             ActionButton {
                 variant: "primary"
-                accentColor: pomoView.accentCol
-                textColor: pomoView.textCol
-                subTextColor: pomoView.subTextCol
-                surfaceColor: pomoView.bgCol
-                fontFamily: pomoView.fontFamily
+                theme: pomoView
                 iconSource: pomoView.status === "running" ? "media-playback-pause" : "media-playback-start"
                 text: pomoView.status === "running"
                     ? i18n("Pause")
                     : (pomoView.status === "paused" ? i18n("Resume") : i18n("Start"))
                 onClicked: {
                     if (pomoView.status === "running") {
-                        pomoView.pauseRequested();
+                        root.pausePomodoro();
                     } else {
-                        pomoView.startOrResumeRequested();
+                        root.startOrResumePomodoro();
                     }
                 }
             }
 
             ActionButton {
                 variant: "secondary"
-                accentColor: pomoView.accentCol
-                textColor: pomoView.textCol
-                subTextColor: pomoView.subTextCol
-                surfaceColor: pomoView.bgCol
-                fontFamily: pomoView.fontFamily
+                theme: pomoView
                 iconSource: "media-skip-forward"
                 text: i18n("Skip")
-                onClicked: pomoView.skipPhaseRequested()
+                onClicked: root.advancePomodoroPhase(false)
             }
 
             ActionButton {
                 variant: "subtle"
-                accentColor: pomoView.accentCol
-                textColor: pomoView.textCol
-                subTextColor: pomoView.subTextCol
-                surfaceColor: pomoView.bgCol
-                fontFamily: pomoView.fontFamily
+                theme: pomoView
                 text: i18n("Reset")
                 enabled: pomoView.status !== "idle" || Math.abs(pomoView.liveRemainingMs - pomoView.currentPhaseTotalMs) > 500
-                onClicked: pomoView.resetRequested()
+                onClicked: root.resetPomodoro()
             }
         }
 
@@ -322,24 +284,16 @@ Item {
 
             ActionButton {
                 variant: (pomoView.focusMin === 25 && pomoView.shortBreakMin === 5 && pomoView.longBreakMin === 15) ? "secondary" : "subtle"
-                accentColor: pomoView.accentCol
-                textColor: pomoView.textCol
-                subTextColor: pomoView.subTextCol
-                surfaceColor: pomoView.bgCol
-                fontFamily: pomoView.fontFamily
+                theme: pomoView
                 text: "25/5"
-                onClicked: pomoView.settingsChanged(25, 5, 15, autoAdvanceCheck.checked)
+                onClicked: root.updatePomodoroSettings(25, 5, 15, autoAdvanceCheck.checked)
             }
 
             ActionButton {
                 variant: (pomoView.focusMin === 50 && pomoView.shortBreakMin === 10 && pomoView.longBreakMin === 20) ? "secondary" : "subtle"
-                accentColor: pomoView.accentCol
-                textColor: pomoView.textCol
-                subTextColor: pomoView.subTextCol
-                surfaceColor: pomoView.bgCol
-                fontFamily: pomoView.fontFamily
+                theme: pomoView
                 text: "50/10"
-                onClicked: pomoView.settingsChanged(50, 10, 20, autoAdvanceCheck.checked)
+                onClicked: root.updatePomodoroSettings(50, 10, 20, autoAdvanceCheck.checked)
             }
 
             QQC2.CheckBox {
@@ -361,7 +315,7 @@ Item {
                     elide: Text.ElideRight
                 }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
-                onToggled: pomoView.settingsChanged(pomoView.focusMin, pomoView.shortBreakMin, pomoView.longBreakMin, checked)
+                onToggled: root.updatePomodoroSettings(pomoView.focusMin, pomoView.shortBreakMin, pomoView.longBreakMin, checked)
             }
         }
 
@@ -392,11 +346,7 @@ Item {
 
         ActionButton {
             variant: "subtle"
-            accentColor: pomoView.accentCol
-            textColor: pomoView.textCol
-            subTextColor: pomoView.subTextCol
-            surfaceColor: pomoView.bgCol
-            fontFamily: pomoView.fontFamily
+            theme: pomoView
             iconSource: "go-previous"
             text: i18n("Back")
             Accessible.name: i18n("Back to Clock Tools")

@@ -46,12 +46,42 @@ QQC2.Popup {
     readonly property bool isPm: hour24 >= 12
     readonly property int displayHour: use24Hour ? hour24 : ((hour24 % 12 === 0) ? 12 : (hour24 % 12))
 
-    function pad2(n) {
-        return n < 10 ? ("0" + n) : String(n);
+    function formattedHHMM() {
+        return ThemeUtils.pad2(hour24) + ":" + ThemeUtils.pad2(minute);
     }
 
-    function formattedHHMM() {
-        return pad2(hour24) + ":" + pad2(minute);
+    component PickerChip: ThemedButtonBase {
+        id: chipBtn
+        property string labelText: ""
+        property bool active: false
+        property int labelPixelSize: 22
+        property string labelFontFamily: "monospace"
+        property bool labelBold: true
+        property bool radioRole: false
+
+        theme: picker
+        implicitHeight: 46
+        checkable: radioRole
+        checked: radioRole ? active : false
+        Accessible.role: radioRole ? Accessible.RadioButton : Accessible.Button
+        Accessible.checked: radioRole ? checked : false
+        bgColor: chipBtn.active
+            ? picker.accentCol
+            : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, chipBtn.hovered ? 0.16 : 0.08)
+        borderColor: chipBtn.activeFocus
+            ? picker.textCol
+            : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, 0.35)
+
+        contentItem: PlasmaComponents3.Label {
+            textFormat: Text.PlainText
+            text: chipBtn.labelText
+            font.family: chipBtn.labelFontFamily
+            font.pixelSize: chipBtn.labelPixelSize
+            font.bold: chipBtn.labelBold
+            color: chipBtn.active ? picker.accentInk : picker.textCol
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
     }
 
     function openFor(hhmmStr, dialogTitle, focusTarget) {
@@ -102,7 +132,7 @@ QQC2.Popup {
             var target = picker.restoreFocusTarget;
             picker.restoreFocusTarget = null;
             Qt.callLater(function() {
-                target.forceActiveFocus();
+                if (target) target.forceActiveFocus();
             });
         }
     }
@@ -149,14 +179,12 @@ QQC2.Popup {
             Layout.alignment: Qt.AlignHCenter
             spacing: 6
 
-            QQC2.AbstractButton {
+            PickerChip {
                 id: hourChip
                 implicitWidth: 58
-                implicitHeight: 46
-                activeFocusOnTab: true
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Hour %1, use up or down arrows to adjust", picker.pad2(picker.displayHour))
+                labelText: ThemeUtils.pad2(picker.displayHour)
+                active: picker.activeStep === "hour"
+                Accessible.name: i18n("Hour %1, use up or down arrows to adjust", ThemeUtils.pad2(picker.displayHour))
                 onClicked: picker.activeStep = "hour"
                 Keys.onUpPressed: function(event) { event.accepted = true; picker.stepHour(1); }
                 Keys.onDownPressed: function(event) { event.accepted = true; picker.stepHour(-1); }
@@ -175,30 +203,6 @@ QQC2.Popup {
                     picker.activeStep = "minute";
                     minuteChip.forceActiveFocus();
                 }
-
-                background: Rectangle {
-                    radius: 6
-                    color: picker.activeStep === "hour"
-                        ? picker.accentCol
-                        : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, hourChip.hovered ? 0.16 : 0.08)
-                    border.width: hourChip.activeFocus ? 2 : 1
-                    border.color: hourChip.activeFocus
-                        ? picker.textCol
-                        : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, 0.35)
-                }
-
-                contentItem: PlasmaComponents3.Label {
-                    textFormat: Text.PlainText
-                    text: picker.pad2(picker.displayHour)
-                    font.family: "monospace"
-                    font.pixelSize: 22
-                    font.bold: true
-                    color: picker.activeStep === "hour" ? picker.accentInk : picker.textCol
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
 
             PlasmaComponents3.Label {
@@ -210,14 +214,12 @@ QQC2.Popup {
                 color: picker.subTextCol
             }
 
-            QQC2.AbstractButton {
+            PickerChip {
                 id: minuteChip
                 implicitWidth: 58
-                implicitHeight: 46
-                activeFocusOnTab: true
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Minute %1, use up or down arrows to adjust", picker.pad2(picker.minute))
+                labelText: ThemeUtils.pad2(picker.minute)
+                active: picker.activeStep === "minute"
+                Accessible.name: i18n("Minute %1, use up or down arrows to adjust", ThemeUtils.pad2(picker.minute))
                 onClicked: picker.activeStep = "minute"
                 Keys.onUpPressed: function(event) {
                     event.accepted = true;
@@ -232,38 +234,8 @@ QQC2.Popup {
                     picker.activeStep = "hour";
                     hourChip.forceActiveFocus();
                 }
-                Keys.onReturnPressed: function(event) {
-                    event.accepted = true;
-                    picker.acceptAndClose();
-                }
-                Keys.onEnterPressed: function(event) {
-                    event.accepted = true;
-                    picker.acceptAndClose();
-                }
-
-                background: Rectangle {
-                    radius: 6
-                    color: picker.activeStep === "minute"
-                        ? picker.accentCol
-                        : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, minuteChip.hovered ? 0.16 : 0.08)
-                    border.width: minuteChip.activeFocus ? 2 : 1
-                    border.color: minuteChip.activeFocus
-                        ? picker.textCol
-                        : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, 0.35)
-                }
-
-                contentItem: PlasmaComponents3.Label {
-                    textFormat: Text.PlainText
-                    text: picker.pad2(picker.minute)
-                    font.family: "monospace"
-                    font.pixelSize: 22
-                    font.bold: true
-                    color: picker.activeStep === "minute" ? picker.accentInk : picker.textCol
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                Keys.onReturnPressed: function(event) { event.accepted = true; picker.acceptAndClose(); }
+                Keys.onEnterPressed: function(event) { event.accepted = true; picker.acceptAndClose(); }
             }
 
             RowLayout {
@@ -271,84 +243,32 @@ QQC2.Popup {
                 spacing: 4
                 Layout.leftMargin: 4
 
-                QQC2.AbstractButton {
-                    id: amBtn
+                PickerChip {
                     implicitWidth: 44
-                    implicitHeight: 46
-                    checkable: true
-                    checked: !picker.isPm
-                    activeFocusOnTab: true
-                    focusPolicy: Qt.StrongFocus
-                    Accessible.role: Accessible.RadioButton
+                    radioRole: true
+                    labelText: i18n("AM")
+                    active: !picker.isPm
+                    labelFontFamily: picker.fontFamily
+                    labelPixelSize: 12
+                    labelBold: !picker.isPm
                     Accessible.name: i18n("AM")
-                    Accessible.checked: checked
                     onClicked: picker.setAmPm(false)
                     Keys.onReturnPressed: function(event) { event.accepted = true; picker.setAmPm(false); }
                     Keys.onEnterPressed: function(event) { event.accepted = true; picker.setAmPm(false); }
-
-                    background: Rectangle {
-                        radius: 6
-                        color: !picker.isPm
-                            ? picker.accentCol
-                            : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, amBtn.hovered ? 0.16 : 0.08)
-                        border.width: amBtn.activeFocus ? 2 : 1
-                        border.color: amBtn.activeFocus
-                            ? picker.textCol
-                            : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, 0.35)
-                    }
-
-                    contentItem: PlasmaComponents3.Label {
-                        textFormat: Text.PlainText
-                        text: i18n("AM")
-                        font.family: picker.fontFamily
-                        font.pixelSize: 12
-                        font.bold: !picker.isPm
-                        color: !picker.isPm ? picker.accentInk : picker.textCol
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                 }
 
-                QQC2.AbstractButton {
-                    id: pmBtn
+                PickerChip {
                     implicitWidth: 44
-                    implicitHeight: 46
-                    checkable: true
-                    checked: picker.isPm
-                    activeFocusOnTab: true
-                    focusPolicy: Qt.StrongFocus
-                    Accessible.role: Accessible.RadioButton
+                    radioRole: true
+                    labelText: i18n("PM")
+                    active: picker.isPm
+                    labelFontFamily: picker.fontFamily
+                    labelPixelSize: 12
+                    labelBold: picker.isPm
                     Accessible.name: i18n("PM")
-                    Accessible.checked: checked
                     onClicked: picker.setAmPm(true)
                     Keys.onReturnPressed: function(event) { event.accepted = true; picker.setAmPm(true); }
                     Keys.onEnterPressed: function(event) { event.accepted = true; picker.setAmPm(true); }
-
-                    background: Rectangle {
-                        radius: 6
-                        color: picker.isPm
-                            ? picker.accentCol
-                            : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, pmBtn.hovered ? 0.16 : 0.08)
-                        border.width: pmBtn.activeFocus ? 2 : 1
-                        border.color: pmBtn.activeFocus
-                            ? picker.textCol
-                            : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, 0.35)
-                    }
-
-                    contentItem: PlasmaComponents3.Label {
-                        textFormat: Text.PlainText
-                        text: i18n("PM")
-                        font.family: picker.fontFamily
-                        font.pixelSize: 12
-                        font.bold: picker.isPm
-                        color: picker.isPm ? picker.accentInk : picker.textCol
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                 }
             }
         }
@@ -470,7 +390,7 @@ QQC2.Popup {
                                 var iy = cy + numInnerR * Math.sin(ang24);
                                 var isSelInner = (picker.hour24 === hr24);
                                 ctx.fillStyle = isSelInner ? picker.accentInk.toString() : picker.subTextCol.toString();
-                                ctx.fillText(picker.pad2(hr24), ix, iy);
+                                ctx.fillText(ThemeUtils.pad2(hr24), ix, iy);
                             }
                         }
                     } else {
@@ -483,7 +403,7 @@ QQC2.Popup {
                             var my = cy + numOuterR * Math.sin(mang);
                             var isSelMin = (picker.minute === mVal);
                             ctx.fillStyle = isSelMin ? picker.accentInk.toString() : picker.textCol.toString();
-                            ctx.fillText(picker.pad2(mVal), mx, my);
+                            ctx.fillText(ThemeUtils.pad2(mVal), mx, my);
                         }
                     }
                 }
@@ -547,72 +467,25 @@ QQC2.Popup {
 
             Item { Layout.fillWidth: true }
 
-            QQC2.AbstractButton {
-                id: cancelBtn
-                implicitWidth: Math.max(76, cancelLabel.implicitWidth + 24)
-                implicitHeight: 44
-                activeFocusOnTab: true
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Cancel")
+            ActionButton {
+                Layout.minimumWidth: 76
+                variant: "subtle"
+                theme: picker
+                surfaceColor: picker.cardBg
+                text: i18n("Cancel")
+                Accessible.name: text
                 onClicked: picker.close()
-                Keys.onReturnPressed: function(event) { event.accepted = true; picker.close(); }
-                Keys.onEnterPressed: function(event) { event.accepted = true; picker.close(); }
-
-                background: Rectangle {
-                    radius: 6
-                    color: Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, cancelBtn.down ? 0.22 : (cancelBtn.hovered ? 0.14 : 0.08))
-                    border.width: cancelBtn.activeFocus ? 2 : 1
-                    border.color: cancelBtn.activeFocus ? picker.textCol : Qt.rgba(picker.textCol.r, picker.textCol.g, picker.textCol.b, 0.35)
-                }
-
-                contentItem: PlasmaComponents3.Label {
-                    id: cancelLabel
-                    textFormat: Text.PlainText
-                    text: i18n("Cancel")
-                    font.family: picker.fontFamily
-                    font.pixelSize: 13
-                    color: picker.textCol
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
 
-            QQC2.AbstractButton {
-                id: okBtn
+            ActionButton {
                 objectName: "timePickerOkButton"
-                implicitWidth: Math.max(76, okLabel.implicitWidth + 24)
-                implicitHeight: 44
-                activeFocusOnTab: true
-                focusPolicy: Qt.StrongFocus
-                Accessible.role: Accessible.Button
+                Layout.minimumWidth: 76
+                variant: "primary"
+                theme: picker
+                surfaceColor: picker.cardBg
+                text: i18n("OK")
                 Accessible.name: i18n("Set Time")
                 onClicked: picker.acceptAndClose()
-                Keys.onReturnPressed: function(event) { event.accepted = true; picker.acceptAndClose(); }
-                Keys.onEnterPressed: function(event) { event.accepted = true; picker.acceptAndClose(); }
-
-                background: Rectangle {
-                    radius: 6
-                    color: okBtn.down ? Qt.darker(picker.accentCol, 1.15) : (okBtn.hovered ? Qt.lighter(picker.accentCol, 1.08) : picker.accentCol)
-                    border.width: okBtn.activeFocus ? 2 : 1
-                    border.color: okBtn.activeFocus ? picker.textCol : Qt.darker(picker.accentCol, 1.2)
-                }
-
-                contentItem: PlasmaComponents3.Label {
-                    id: okLabel
-                    textFormat: Text.PlainText
-                    text: i18n("OK")
-                    font.family: picker.fontFamily
-                    font.pixelSize: 13
-                    font.bold: true
-                    color: picker.accentInk
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
     }

@@ -2,8 +2,7 @@
  *  SPDX-FileCopyrightText: 2026 Arbiter1617
  *  SPDX-License-Identifier: GPL-3.0-or-later
  *
- *  Accessible 44x44px clickable button with WCAG-computed ink, hover/press/disabled
- *  states, and visible keyboard focus indicator.
+ *  Accessible 44x44px clickable action button inheriting ThemedButtonBase.
  */
 
 import QtQuick
@@ -12,37 +11,20 @@ import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 import "../../code/ThemeUtils.js" as ThemeUtils
 
-QQC2.AbstractButton {
+ThemedButtonBase {
     id: btn
 
     property string variant: "primary" // "primary" | "secondary" | "subtle"
-    property color accentColor: Kirigami.Theme.highlightColor
-    property color textColor: Kirigami.Theme.textColor
-    property color subTextColor: Kirigami.Theme.disabledTextColor
-    property color surfaceColor: Kirigami.Theme.backgroundColor
-    property string fontFamily: Qt.application.font.family
+    property color accentColor: themeAccent
+    property color textColor: themeText
+    property color subTextColor: themeSubText
+    property color surfaceColor: themeSurface
+    property string fontFamily: themeFontFamily
     property string iconSource: ""
 
     implicitWidth: Math.max(44, rowContent.implicitWidth + 28)
     implicitHeight: 44
-    activeFocusOnTab: true
-    focusPolicy: Qt.StrongFocus
-
-    Accessible.role: Accessible.Button
     Accessible.name: btn.text
-
-    Keys.onReturnPressed: function(event) {
-        if (btn.enabled) {
-            event.accepted = true;
-            btn.clicked();
-        }
-    }
-    Keys.onEnterPressed: function(event) {
-        if (btn.enabled) {
-            event.accepted = true;
-            btn.clicked();
-        }
-    }
 
     readonly property color resolvedFill: {
         if (!btn.enabled) {
@@ -64,25 +46,16 @@ QQC2.AbstractButton {
     }
 
     readonly property color resolvedInk: {
-        if (!btn.enabled) {
-            return btn.subTextColor;
-        }
-        if (btn.variant === "primary") {
-            return ThemeUtils.contrastInk(btn.resolvedFill);
-        }
-        return btn.textColor;
+        if (!btn.enabled) return btn.subTextColor;
+        return btn.variant === "primary" ? ThemeUtils.contrastInk(btn.resolvedFill) : btn.textColor;
     }
 
-    background: Rectangle {
-        radius: 6
-        color: btn.resolvedFill
-        border.width: btn.activeFocus ? 2 : 1
-        border.color: btn.activeFocus
-            ? btn.textColor
-            : (btn.variant === "primary"
-                ? Qt.darker(btn.resolvedFill, 1.2)
-                : Qt.rgba(btn.textColor.r, btn.textColor.g, btn.textColor.b, btn.enabled ? 0.38 : 0.22))
-    }
+    bgColor: btn.resolvedFill
+    borderColor: btn.activeFocus
+        ? btn.textColor
+        : (btn.variant === "primary"
+            ? Qt.darker(btn.resolvedFill, 1.2)
+            : Qt.rgba(btn.textColor.r, btn.textColor.g, btn.textColor.b, btn.enabled ? 0.38 : 0.22))
 
     contentItem: Item {
         RowLayout {
@@ -110,9 +83,5 @@ QQC2.AbstractButton {
                 verticalAlignment: Text.AlignVCenter
             }
         }
-    }
-
-    HoverHandler {
-        cursorShape: btn.enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
     }
 }

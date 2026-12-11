@@ -25,13 +25,60 @@ KCM.SimpleKCM {
     property alias cfg_astroEnabled: astroEnabledCheck.checked
     property alias cfg_astroLunarPhases: lunarPhasesCheck.checked
     property alias cfg_astroSeasons: astroSeasonsCheck.checked
+    property alias cfg_notificationSoundEnabled: soundEnabledCheck.checked
+    property alias cfg_notificationDirectSound: directSoundCheck.checked
+    property string cfg_notificationCustomSound
+    property int cfg_feedsRevision
 
     readonly property string helperPath: StandardPaths.writableLocation(StandardPaths.GenericDataLocation).toString().replace(/^file:\/\//, "") + "/lightcalendar/ics_sync.py"
+    property bool alive: true
     property string lastSyncStatus: i18n("Not synced yet")
+    property string testNotifStatus: ""
     property bool syncing: false
     property bool loadingFeeds: true
     property string errorMessage: ""
     property var feedsData: []
+
+    Component.onDestruction: {
+        root.alive = false;
+        localIcsDialog.close();
+        newColorDialog.close();
+        customSoundDialog.close();
+        var active = executable.connectedSources ? executable.connectedSources.slice() : [];
+        for (var i = 0; i < active.length; i++) {
+            executable.disconnectSource(active[i]);
+        }
+    }
+
+    FileDialog {
+        id: localIcsDialog
+        title: i18n("Choose Local .ics File")
+        nameFilters: [i18n("iCalendar files (*.ics)")]
+        onAccepted: {
+            newFeedUrl.text = selectedFile.toString().replace("file://", "");
+        }
+    }
+
+    FileDialog {
+        id: customSoundDialog
+        title: i18n("Choose Custom Notification Sound")
+        nameFilters: [
+            i18n("Audio files (*.wav *.ogg *.oga *.mp3 *.flac *.opus *.m4a)"),
+            i18n("All files (*)")
+        ]
+        onAccepted: {
+            cfg_notificationCustomSound = selectedFile.toString().replace(/^file:\/\//, "");
+        }
+    }
+
+    ColorDialog {
+        id: newColorDialog
+        title: i18n("Custom Color")
+        selectedColor: newColorRow.selectedNewColor
+        onAccepted: {
+            newColorRow.selectedNewColor = selectedColor.toString();
+        }
+    }
 
     readonly property var presetColors: ThemeUtils.CATEGORY_PALETTE
 
@@ -68,17 +115,21 @@ KCM.SimpleKCM {
         id: executable
         engine: "executable"
         connectedSources: []
+        property var pendingTags: ({})
 
         onNewData: function(source, data) {
+            var tag = pendingTags[source] || "";
+            delete pendingTags[source];
             disconnectSource(source);
+            if (!root.alive) return;
             var stdout = (data["stdout"] || "").trim();
             var stderr = (data["stderr"] || "").trim();
             var exitCode = data["exit code"];
 
-            if (source.indexOf(" sync") !== -1) {
+            if (tag === "sync" || tag === "add-feed") {
                 root.syncing = false;
             }
-            if (source.indexOf("list-feeds") !== -1) {
+            if (tag === "list-feeds") {
                 root.loadingFeeds = false;
             }
 
@@ -88,28 +139,60 @@ KCM.SimpleKCM {
             }
 
             root.errorMessage = "";
-            if (source.indexOf("list-feeds") !== -1 || source.indexOf("add-feed") !== -1 || source.indexOf("update-feed") !== -1 || source.indexOf("remove-feed") !== -1) {
+            if (tag === "add-feed" || tag === "list-feeds" || tag === "update-feed" || tag === "remove-feed") {
                 parseFeedList(stdout);
-            } else if (source.indexOf(" sync") !== -1) {
+                if (tag === "add-feed") {
+                    root.lastSyncStatus = i18n("Last synced: %1", Qt.formatDateTime(new Date(), "hh:mm:ss AP"));
+                }
+                if (tag !== "list-feeds") {
+                    cfg_feedsRevision += 1;
+                }
+            } else if (tag === "sync") {
                 root.lastSyncStatus = i18n("Last synced: %1", Qt.formatDateTime(new Date(), "hh:mm:ss AP"));
+                cfg_feedsRevision += 1;
                 refreshFeeds();
+            } else if (tag === "test-notif") {
+                root.testNotifStatus = i18n("Test sent at %1", Qt.formatDateTime(new Date(), "hh:mm:ss AP"));
             }
         }
 
-        function exec(cmd) {
-            connectSource(cmd);
+        function execTagged(tag, cmd) {
+            if (root.alive) {
+                pendingTags[cmd] = tag;
+                connectSource(cmd);
+            }
         }
+    }
+
+    function regionIndexFor(code) {
+        for (var i = 0; i < holidayRegions.length; i++) {
+            if (holidayRegions[i].code === code) return i;
+        }
+        return 0;
+    }
+
+    function builtInSyncFlags() {
+        var flags = "";
+        flags += " --holidays-enabled " + (cfg_holidaysEnabled ? "1" : "0");
+        flags += " --holidays-region " + cfg_holidaysRegion;
+        flags += " --astro-enabled " + (cfg_astroEnabled ? "1" : "0");
+        flags += " --astro-lunar " + (cfg_astroLunarPhases ? "1" : "0");
+        flags += " --astro-seasons " + (cfg_astroSeasons ? "1" : "0");
+        return flags;
     }
 
     function refreshFeeds() {
         root.loadingFeeds = true;
-        executable.exec("python3 \"" + helperPath + "\" list-feeds --json");
+        executable.execTagged("list-feeds", "python3 \"" + helperPath + "\" list-feeds --json");
     }
 
     function parseFeedList(jsonStr) {
         try {
-            var feeds = JSON.parse(jsonStr);
-            if (!Array.isArray(feeds)) {
+            var parsed = JSON.parse(jsonStr);
+            var feeds = Array.isArray(parsed)
+                ? parsed
+                : (parsed && Array.isArray(parsed.feeds) ? parsed.feeds : null);
+            if (!feeds) {
                 root.errorMessage = i18n("Unexpected response from calendar helper.");
                 return;
             }
@@ -122,36 +205,38 @@ KCM.SimpleKCM {
     function syncAll() {
         root.syncing = true;
         root.errorMessage = "";
-        var flags = "";
-        flags += " --holidays-enabled " + (cfg_holidaysEnabled ? "1" : "0");
-        flags += " --holidays-region " + cfg_holidaysRegion;
-        flags += " --astro-enabled " + (cfg_astroEnabled ? "1" : "0");
-        flags += " --astro-lunar " + (cfg_astroLunarPhases ? "1" : "0");
-        flags += " --astro-seasons " + (cfg_astroSeasons ? "1" : "0");
-        executable.exec("python3 \"" + helperPath + "\" sync" + flags);
+        executable.execTagged("sync", "python3 \"" + helperPath + "\" sync" + builtInSyncFlags());
     }
 
     function syncFeed(feedId) {
+        root.syncing = true;
         root.errorMessage = "";
-        executable.exec("python3 \"" + helperPath + "\" sync --feed-id " + JSON.stringify(feedId));
+        executable.execTagged(
+            "sync",
+            "python3 \"" + helperPath + "\" sync --feed-id " + JSON.stringify(feedId) + builtInSyncFlags()
+        );
     }
 
     function updateFeedAutoMinutes(feedId, mins) {
         root.errorMessage = "";
-        executable.exec("python3 \"" + helperPath + "\" update-feed --feed-id " + JSON.stringify(feedId) + " --auto-minutes " + mins);
+        executable.execTagged(
+            "update-feed",
+            "python3 \"" + helperPath + "\" update-feed --feed-id " + JSON.stringify(feedId) + " --auto-minutes " + mins
+        );
     }
 
     function updateFeedNotifications(feedId, notifsArray) {
         root.errorMessage = "";
-        executable.exec(
+        executable.execTagged(
+            "update-feed",
             "python3 \"" + helperPath + "\" update-feed --feed-id " + JSON.stringify(feedId)
-            + " --notifications " + JSON.stringify(JSON.stringify(notifsArray))
+            + " --notifications-b64 " + ThemeUtils.toBase64(JSON.stringify(notifsArray))
         );
     }
 
     function removeFeed(feedId) {
         root.errorMessage = "";
-        executable.exec("python3 \"" + helperPath + "\" remove-feed --feed-id " + JSON.stringify(feedId));
+        executable.execTagged("remove-feed", "python3 \"" + helperPath + "\" remove-feed --feed-id " + JSON.stringify(feedId));
     }
 
     Component.onCompleted: {
@@ -219,6 +304,100 @@ KCM.SimpleKCM {
 
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
+            Kirigami.FormData.label: i18n("Notifications & Sound")
+        }
+
+        QQC2.CheckBox {
+            id: soundEnabledCheck
+            Kirigami.FormData.label: i18n("Sound ping:")
+            text: i18n("Play sound for reminders, alarms, timers, and Pomodoro")
+        }
+
+        QQC2.CheckBox {
+            id: directSoundCheck
+            Kirigami.FormData.label: ""
+            text: i18n("Use direct system audio playback (pw-play / paplay)")
+            enabled: soundEnabledCheck.checked
+        }
+
+        QQC2.Label {
+            Kirigami.FormData.label: ""
+            text: i18n("Enable direct playback if desktop notification popups appear without sound on your theme.")
+            color: Kirigami.Theme.disabledTextColor
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
+
+        RowLayout {
+            Kirigami.FormData.label: i18n("Custom sound:")
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            enabled: soundEnabledCheck.checked
+
+            QQC2.TextField {
+                id: customSoundField
+                Layout.fillWidth: true
+                readOnly: true
+                text: cfg_notificationCustomSound
+                placeholderText: i18n("System default alert sound")
+                Accessible.name: i18n("Custom notification sound file")
+            }
+
+            QQC2.Button {
+                Layout.minimumHeight: 44
+                icon.name: "document-open"
+                text: i18n("Browse...")
+                Accessible.name: i18n("Choose custom notification sound file")
+                onClicked: customSoundDialog.open()
+            }
+
+            KcmIconButton {
+                icon.name: "edit-clear"
+                enabled: soundEnabledCheck.checked && cfg_notificationCustomSound !== ""
+                tooltipText: i18n("Use default sound")
+                Accessible.name: i18n("Clear custom notification sound")
+                onClicked: cfg_notificationCustomSound = ""
+            }
+        }
+
+        RowLayout {
+            Kirigami.FormData.label: i18n("Test:")
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.Button {
+                Layout.minimumHeight: 44
+                icon.name: "audio-volume-high"
+                text: i18n("Test Notification & Sound")
+                Accessible.name: text
+                onClicked: {
+                    root.errorMessage = "";
+                    var cmd = "python3 \"" + helperPath + "\" test-notification";
+                    if (!soundEnabledCheck.checked) {
+                        cmd += " --no-sound";
+                    } else {
+                        if (directSoundCheck.checked) {
+                            cmd += " --direct-sound";
+                        }
+                        var customPath = (cfg_notificationCustomSound || "").trim();
+                        if (customPath !== "") {
+                            cmd += " --custom-sound-b64 " + ThemeUtils.toBase64(customPath);
+                        }
+                    }
+                    executable.execTagged("test-notif", cmd);
+                }
+            }
+
+            QQC2.Label {
+                text: root.testNotifStatus
+                color: Kirigami.Theme.disabledTextColor
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+        }
+
+        Kirigami.Separator {
+            Kirigami.FormData.isSection: true
             Kirigami.FormData.label: i18n("Built-In Calendars")
         }
 
@@ -232,6 +411,7 @@ KCM.SimpleKCM {
             id: regionCombo
             Kirigami.FormData.label: i18n("Country / Region:")
             visible: cfg_holidaysEnabled
+            currentIndex: regionIndexFor(cfg_holidaysRegion)
             model: {
                 var labels = [];
                 for (var i = 0; i < holidayRegions.length; i++)
@@ -297,187 +477,12 @@ KCM.SimpleKCM {
             Repeater {
                 model: root.feedsData
 
-                delegate: Kirigami.AbstractCard {
-                    id: feedCard
-                    required property var modelData
-                    Layout.fillWidth: true
-
-                    property var localNotifs: (modelData.notifications && Array.isArray(modelData.notifications))
-                        ? modelData.notifications.slice()
-                        : []
-
-                    contentItem: ColumnLayout {
-                        spacing: Kirigami.Units.smallSpacing
-
-                        RowLayout {
-                            spacing: Kirigami.Units.smallSpacing
-
-                            Rectangle {
-                                width: Kirigami.Units.gridUnit
-                                height: Kirigami.Units.gridUnit
-                                radius: 4
-                                color: feedCard.modelData.color || "#3daee9"
-                                border.width: 1
-                                border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.4)
-                            }
-
-                            QQC2.Label {
-                                text: feedCard.modelData.name || i18n("Unnamed")
-                                font.bold: true
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-
-                            QQC2.Label {
-                                text: {
-                                    var parts = [];
-                                    if (feedCard.modelData.last_sync) parts.push(feedCard.modelData.last_sync);
-                                    if (feedCard.modelData.event_count !== null && feedCard.modelData.event_count !== undefined) {
-                                        parts.push(i18n("%1 events", feedCard.modelData.event_count));
-                                    }
-                                    return parts.length > 0 ? parts.join(" | ") : i18n("Never synced");
-                                }
-                                color: Kirigami.Theme.disabledTextColor
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                            }
-
-                            QQC2.ComboBox {
-                                id: feedRefreshCombo
-                                model: {
-                                    var labels = [];
-                                    for (var i = 0; i < root.refreshIntervals.length; i++)
-                                        labels.push(root.refreshIntervals[i].label);
-                                    return labels;
-                                }
-                                Layout.preferredWidth: Kirigami.Units.gridUnit * 10
-                                Accessible.name: i18n("Auto-refresh interval for %1", feedCard.modelData.name || "")
-                                currentIndex: {
-                                    var mins = Number(feedCard.modelData.auto_minutes || 0);
-                                    for (var j = 0; j < root.refreshIntervals.length; j++) {
-                                        if (root.refreshIntervals[j].mins === mins) return j;
-                                    }
-                                    return 0;
-                                }
-                                onActivated: function(idx) {
-                                    updateFeedAutoMinutes(feedCard.modelData.id, root.refreshIntervals[idx].mins);
-                                }
-                            }
-
-                            QQC2.ToolButton {
-                                implicitWidth: 44
-                                implicitHeight: 44
-                                icon.name: "view-refresh"
-                                Accessible.name: i18n("Refresh %1", feedCard.modelData.name || "")
-                                QQC2.ToolTip.text: i18n("Refresh this calendar")
-                                QQC2.ToolTip.visible: hovered || activeFocus
-                                onClicked: syncFeed(feedCard.modelData.id)
-                            }
-
-                            QQC2.ToolButton {
-                                id: notifBtn
-                                implicitWidth: 44
-                                implicitHeight: 44
-                                icon.name: "notifications"
-                                checkable: true
-                                Accessible.name: i18n("Edit notifications for %1", feedCard.modelData.name || "")
-                                QQC2.ToolTip.text: i18n("Notifications")
-                                QQC2.ToolTip.visible: hovered || activeFocus
-                            }
-
-                            QQC2.ToolButton {
-                                implicitWidth: 44
-                                implicitHeight: 44
-                                icon.name: "edit-delete-remove"
-                                Accessible.name: i18n("Remove %1", feedCard.modelData.name || "")
-                                QQC2.ToolTip.text: i18n("Remove this calendar")
-                                QQC2.ToolTip.visible: hovered || activeFocus
-                                onClicked: removeFeed(feedCard.modelData.id)
-                            }
-                        }
-
-                        QQC2.Label {
-                            visible: Boolean(feedCard.modelData.error && feedCard.modelData.error !== "")
-                            text: i18n("Sync error: %1", feedCard.modelData.error || "")
-                            color: Kirigami.Theme.negativeTextColor
-                            font.pointSize: Kirigami.Theme.smallFont.pointSize
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
-
-                        ColumnLayout {
-                            visible: notifBtn.checked
-                            Layout.fillWidth: true
-                            Layout.leftMargin: Kirigami.Units.gridUnit * 2
-                            spacing: Kirigami.Units.smallSpacing
-
-                            QQC2.Label {
-                                text: i18n("Default reminder minutes before events:")
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                                color: Kirigami.Theme.disabledTextColor
-                            }
-
-                            Repeater {
-                                model: feedCard.localNotifs
-                                delegate: RowLayout {
-                                    required property int index
-                                    required property int modelData
-                                    spacing: Kirigami.Units.smallSpacing
-
-                                    QQC2.SpinBox {
-                                        from: 0
-                                        to: 10080
-                                        value: modelData
-                                        Accessible.name: i18n("Reminder offset in minutes")
-                                        onValueModified: {
-                                            var next = feedCard.localNotifs.slice();
-                                            next[index] = value;
-                                            feedCard.localNotifs = next;
-                                        }
-                                    }
-                                    QQC2.Label { text: i18n("minutes before") }
-                                    QQC2.ToolButton {
-                                        implicitWidth: 44
-                                        implicitHeight: 44
-                                        icon.name: "edit-delete-remove"
-                                        Accessible.name: i18n("Remove reminder")
-                                        QQC2.ToolTip.text: i18n("Remove reminder")
-                                        QQC2.ToolTip.visible: hovered || activeFocus
-                                        onClicked: {
-                                            var next = feedCard.localNotifs.slice();
-                                            next.splice(index, 1);
-                                            feedCard.localNotifs = next;
-                                        }
-                                    }
-                                }
-                            }
-
-                            RowLayout {
-                                spacing: Kirigami.Units.smallSpacing
-
-                                QQC2.Button {
-                                    Layout.minimumHeight: 44
-                                    text: i18n("Add Notification")
-                                    icon.name: "list-add"
-                                    onClicked: {
-                                        var next = feedCard.localNotifs.slice();
-                                        next.push(15);
-                                        feedCard.localNotifs = next;
-                                    }
-                                }
-
-                                QQC2.Button {
-                                    Layout.minimumHeight: 44
-                                    text: i18n("Save Notifications")
-                                    icon.name: "document-save"
-                                    highlighted: true
-                                    onClicked: {
-                                        updateFeedNotifications(feedCard.modelData.id, feedCard.localNotifs);
-                                        notifBtn.checked = false;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                delegate: FeedCard {
+                    refreshIntervals: root.refreshIntervals
+                    onAutoMinutesChanged: function(feedId, mins) { updateFeedAutoMinutes(feedId, mins); }
+                    onSyncRequested: function(feedId) { syncFeed(feedId); }
+                    onNotificationsSaved: function(feedId, notifsArray) { updateFeedNotifications(feedId, notifsArray); }
+                    onRemoveRequested: function(feedId) { removeFeed(feedId); }
                 }
             }
         }
@@ -501,7 +506,7 @@ KCM.SimpleKCM {
 
             QQC2.TextField {
                 id: newFeedUrl
-                placeholderText: "https://calendar.example.com/feed.ics"
+                placeholderText: "https://calendar.google.com/calendar/ical/.../basic.ics"
                 Layout.fillWidth: true
                 Accessible.name: i18n("ICS feed URL or local file path")
             }
@@ -511,14 +516,15 @@ KCM.SimpleKCM {
                 text: i18n("Local File")
                 onClicked: localIcsDialog.open()
             }
-            FileDialog {
-                id: localIcsDialog
-                title: i18n("Choose Local .ics File")
-                nameFilters: [i18n("iCalendar files (*.ics)")]
-                onAccepted: {
-                    newFeedUrl.text = selectedFile.toString().replace("file://", "");
-                }
-            }
+        }
+
+        QQC2.Label {
+            Kirigami.FormData.label: ""
+            text: i18n("Supports https://, http://, webcal://, or local .ics files. For private Google Calendars, copy the 'Secret address in iCal format' from Google Calendar settings.")
+            color: Kirigami.Theme.disabledTextColor
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
         }
 
         RowLayout {
@@ -542,15 +548,9 @@ KCM.SimpleKCM {
             ColorSwatchButton {
                 customPicker: true
                 accessibleLabel: i18n("Choose custom calendar color")
-                onClicked: newColorDialog.open()
-            }
-
-            ColorDialog {
-                id: newColorDialog
-                title: i18n("Custom Color")
-                selectedColor: newColorRow.selectedNewColor
-                onAccepted: {
-                    newColorRow.selectedNewColor = selectedColor.toString();
+                onClicked: {
+                    newColorDialog.selectedColor = newColorRow.selectedNewColor;
+                    newColorDialog.open();
                 }
             }
         }
@@ -584,13 +584,10 @@ KCM.SimpleKCM {
                         onValueModified: newNotifModel.setProperty(index, "minutes", value)
                     }
                     QQC2.Label { text: i18n("minutes before") }
-                    QQC2.ToolButton {
-                        implicitWidth: 44
-                        implicitHeight: 44
+                    KcmIconButton {
                         icon.name: "edit-delete-remove"
+                        tooltipText: i18n("Remove")
                         Accessible.name: i18n("Remove default notification")
-                        QQC2.ToolTip.text: i18n("Remove")
-                        QQC2.ToolTip.visible: hovered || activeFocus
                         onClicked: newNotifModel.remove(index)
                     }
                 }
@@ -609,13 +606,13 @@ KCM.SimpleKCM {
             Layout.minimumHeight: 44
             icon.name: "list-add"
             text: i18n("Add Calendar")
-            enabled: newFeedName.text.trim().length > 0 && newFeedUrl.text.trim().length > 0
+            enabled: !root.syncing && newFeedName.text.trim().length > 0 && newFeedUrl.text.trim().length > 0
             Accessible.name: text
 
             onClicked: {
                 var rawUrl = newFeedUrl.text.trim();
                 if (!ThemeUtils.isValidUrl(rawUrl, true)) {
-                    root.errorMessage = i18n("Enter an https://, http://, file:// URL, or local .ics path.");
+                    root.errorMessage = i18n("Enter an https://, http://, webcal://, file:// URL, or local .ics path.");
                     return;
                 }
                 root.errorMessage = "";
@@ -629,16 +626,18 @@ KCM.SimpleKCM {
                 }
 
                 var cmd = "python3 \"" + helperPath + "\" add-feed"
-                    + " --name " + JSON.stringify(newFeedName.text.trim())
-                    + " --url " + JSON.stringify(rawUrl)
+                    + " --name-b64 " + ThemeUtils.toBase64(newFeedName.text.trim())
+                    + " --url-b64 " + ThemeUtils.toBase64(rawUrl)
                     + " --color " + JSON.stringify(color)
-                    + " --auto-minutes " + autoMinutes;
+                    + " --auto-minutes " + autoMinutes
+                    + " --sync";
 
                 if (notifs.length > 0) {
-                    cmd += " --notifications " + JSON.stringify(JSON.stringify(notifs));
+                    cmd += " --notifications-b64 " + ThemeUtils.toBase64(JSON.stringify(notifs));
                 }
 
-                executable.exec(cmd);
+                root.syncing = true;
+                executable.execTagged("add-feed", cmd);
 
                 newFeedName.text = "";
                 newFeedUrl.text = "";

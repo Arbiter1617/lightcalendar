@@ -47,6 +47,59 @@ KCM.SimpleKCM {
     property alias cfg_firstDayOfWeek: firstDayCombo.currentIndex
 
     property string hexErrorMessage: ""
+    property var pendingColorCallback: null
+
+    function openColorPicker(currentColor, dialogTitle, onChosen) {
+        root.pendingColorCallback = onChosen || null;
+        sharedColorDialog.title = dialogTitle || i18n("Choose Color");
+        sharedColorDialog.selectedColor = currentColor;
+        sharedColorDialog.open();
+    }
+
+    Component.onDestruction: {
+        sharedColorDialog.close();
+        bgImageFileDialog.close();
+        slideshowFolderDialog.close();
+        fontDialog.close();
+    }
+
+    ColorDialog {
+        id: sharedColorDialog
+        onAccepted: {
+            if (root.pendingColorCallback) {
+                root.pendingColorCallback(selectedColor.toString());
+            }
+            root.pendingColorCallback = null;
+        }
+        onRejected: root.pendingColorCallback = null
+    }
+
+    FileDialog {
+        id: bgImageFileDialog
+        title: i18n("Choose Background Image")
+        nameFilters: [i18n("Image files (*.png *.jpg *.jpeg *.bmp *.webp *.svg)")]
+        onAccepted: {
+            var path = selectedFile.toString().replace("file://", "");
+            cfg_bgImagePath = path;
+            bgImagePathField.text = path;
+        }
+    }
+
+    FolderDialog {
+        id: slideshowFolderDialog
+        title: i18n("Choose Slideshow Folder")
+        onAccepted: {
+            var path = selectedFolder.toString().replace("file://", "");
+            cfg_slideshowFolder = path;
+            slideshowFolderField.text = path;
+        }
+    }
+
+    FontDialog {
+        id: fontDialog
+        title: i18n("Choose Font")
+        onAccepted: cfg_customFontFamily = selectedFont.family
+    }
 
     component ColorPickerRow: RowLayout {
         id: pickerRow
@@ -62,7 +115,11 @@ KCM.SimpleKCM {
             swatchColor: pickerRow.colorValue
             selected: false
             accessibleLabel: i18n("Pick %1", pickerRow.fieldLabel.replace(/:$/, ""))
-            onClicked: pickerDialog.open()
+            onClicked: root.openColorPicker(pickerRow.colorValue, pickerRow.dialogTitle, function(newHex) {
+                hexField.text = newHex;
+                root.hexErrorMessage = "";
+                pickerRow.colorChosen(newHex);
+            })
         }
 
         QQC2.TextField {
@@ -85,17 +142,33 @@ KCM.SimpleKCM {
                 }
             }
         }
+    }
 
-        ColorDialog {
-            id: pickerDialog
-            title: pickerRow.dialogTitle
-            selectedColor: pickerRow.colorValue
-            onAccepted: {
-                var hex = selectedColor.toString();
-                hexField.text = hex;
-                root.hexErrorMessage = "";
-                pickerRow.colorChosen(hex);
-            }
+    component PercentSliderRow: RowLayout {
+        id: sliderRow
+        property string fieldLabel: ""
+        property double sliderValue: 1.0
+        property double minValue: 0.0
+        property string accessibleName: ""
+        signal valueMoved(double val)
+
+        Kirigami.FormData.label: fieldLabel
+        spacing: Kirigami.Units.smallSpacing
+
+        QQC2.Slider {
+            id: innerSlider
+            from: sliderRow.minValue
+            to: 1.0
+            stepSize: 0.01
+            value: sliderRow.sliderValue
+            onMoved: sliderRow.valueMoved(value)
+            Layout.fillWidth: true
+            Accessible.name: sliderRow.accessibleName
+        }
+        QQC2.Label {
+            text: Math.round(innerSlider.value * 100) + "%"
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 3
+            horizontalAlignment: Text.AlignRight
         }
     }
 
@@ -135,26 +208,13 @@ KCM.SimpleKCM {
             enabled: cfg_useCustomTheme
         }
 
-        RowLayout {
-            Kirigami.FormData.label: i18n("Opacity:")
+        PercentSliderRow {
+            fieldLabel: i18n("Opacity:")
             enabled: cfg_useCustomTheme
-            spacing: Kirigami.Units.smallSpacing
-
-            QQC2.Slider {
-                id: opacitySlider
-                from: 0.05
-                to: 1.0
-                stepSize: 0.01
-                value: cfg_bgOpacity
-                onMoved: cfg_bgOpacity = value
-                Layout.fillWidth: true
-                Accessible.name: i18n("Background opacity")
-            }
-            QQC2.Label {
-                text: Math.round(opacitySlider.value * 100) + "%"
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 3
-                horizontalAlignment: Text.AlignRight
-            }
+            minValue: 0.05
+            sliderValue: cfg_bgOpacity
+            accessibleName: i18n("Background opacity")
+            onValueMoved: function(val) { cfg_bgOpacity = val; }
         }
 
         ColorPickerRow {
@@ -206,16 +266,6 @@ KCM.SimpleKCM {
                 text: i18n("Browse")
                 onClicked: bgImageFileDialog.open()
             }
-            FileDialog {
-                id: bgImageFileDialog
-                title: i18n("Choose Background Image")
-                nameFilters: [i18n("Image files (*.png *.jpg *.jpeg *.bmp *.webp *.svg)")]
-                onAccepted: {
-                    var path = selectedFile.toString().replace("file://", "");
-                    cfg_bgImagePath = path;
-                    bgImagePathField.text = path;
-                }
-            }
         }
 
         RowLayout {
@@ -236,15 +286,6 @@ KCM.SimpleKCM {
                 text: i18n("Browse")
                 onClicked: slideshowFolderDialog.open()
             }
-            FolderDialog {
-                id: slideshowFolderDialog
-                title: i18n("Choose Slideshow Folder")
-                onAccepted: {
-                    var path = selectedFolder.toString().replace("file://", "");
-                    cfg_slideshowFolder = path;
-                    slideshowFolderField.text = path;
-                }
-            }
         }
 
         QQC2.SpinBox {
@@ -256,26 +297,12 @@ KCM.SimpleKCM {
             stepSize: 5
         }
 
-        RowLayout {
-            Kirigami.FormData.label: i18n("Dark overlay:")
+        PercentSliderRow {
+            fieldLabel: i18n("Dark overlay:")
             visible: cfg_useCustomTheme && (cfg_bgMode === 2 || cfg_bgMode === 3)
-            spacing: Kirigami.Units.smallSpacing
-
-            QQC2.Slider {
-                id: dimSlider
-                from: 0.0
-                to: 1.0
-                stepSize: 0.01
-                value: cfg_bgImageDim
-                onMoved: cfg_bgImageDim = value
-                Layout.fillWidth: true
-                Accessible.name: i18n("Image dark overlay opacity")
-            }
-            QQC2.Label {
-                text: Math.round(dimSlider.value * 100) + "%"
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 3
-                horizontalAlignment: Text.AlignRight
-            }
+            sliderValue: cfg_bgImageDim
+            accessibleName: i18n("Image dark overlay opacity")
+            onValueMoved: function(val) { cfg_bgImageDim = val; }
         }
 
         Kirigami.Separator {
@@ -355,11 +382,6 @@ KCM.SimpleKCM {
                 icon.name: "preferences-desktop-font"
                 text: i18n("Select Font")
                 onClicked: fontDialog.open()
-            }
-            FontDialog {
-                id: fontDialog
-                title: i18n("Choose Font")
-                onAccepted: cfg_customFontFamily = selectedFont.family
             }
         }
 

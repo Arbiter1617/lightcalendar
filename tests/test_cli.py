@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import pathlib
 import stat
 import threading
 import unittest
+import urllib.error
 from unittest import mock
 
 from helpers import TempDataDirMixin, _b64_json, _b64_str, ics_sync
@@ -395,3 +397,278 @@ class TestCli(TempDataDirMixin, unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(res_dup["status"], "already_fired")
             self.assertEqual(mock_run.call_count, 1)
+
+    def test_18_notification_sound_hints_alarm_kind_and_edit_pruning(self) -> None:
+        # 1. Alarm kind uses critical urgency, alarm icon, and alarm-clock-elapsed sound hint
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0)) as mock_run:
+            code, res = self.run_cli([
+                "mark-alert-fired",
+                "--uid-b64", _b64_str("alarm-1"),
+                "--alert-key-b64", _b64_str("alarm-1_0_1700000000"),
+                "--summary-b64", _b64_str("Wake Up"),
+                "--minutes", "0",
+                "--kind", "alarm",
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(res["status"], "fired")
+        cmd = mock_run.call_args.args[0]
+        self.assertIn("critical", cmd)
+        self.assertIn("chronometer", cmd)
+        self.assertIn("string:sound-name:alarm-clock-elapsed", cmd)
+
+        # 2. --no-sound suppresses sound hints cleanly
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0)) as mock_run, mock.patch.object(
+            ics_sync.alerts_cmds, "_play_direct_sound"
+        ) as mock_play:
+            code, _ = self.run_cli([
+                "test-notification", "--no-sound",
+            ])
+        self.assertEqual(code, 0)
+        cmd = mock_run.call_args.args[0]
+        self.assertIn("boolean:suppress-sound:true", cmd)
+        self.assertFalse(any(str(a).startswith("string:sound-name:") for a in cmd))
+        self.assertEqual(mock_play.call_count, 0)
+
+        # 3. --direct-sound suppresses daemon sound and invokes direct playback fallback once
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0)) as mock_run, mock.patch.object(
+            ics_sync.alerts_cmds, "_play_direct_sound"
+        ) as mock_play:
+            code, res_dir = self.run_cli([
+                "test-notification", "--direct-sound",
+            ])
+        self.assertEqual(code, 0)
+        self.assertTrue(res_dir["direct_sound"])
+        cmd = mock_run.call_args.args[0]
+        self.assertIn("boolean:suppress-sound:true", cmd)
+        mock_play.assert_called_once_with("timer")
+
+        # 4. Editing a local event prunes its stale fired-alert keys so rescheduled alerts fire again
+        today_str = datetime.date.today().isoformat()
+        code, cache = self.run_cli([
+            "add-event",
+            "--title", "Dentist",
+            "--color", "#1565c0",
+            "--date", today_str,
+            "--start", "14:00",
+            "--end", "15:00",
+            "--notifications", "[0]",
+        ])
+        self.assertEqual(code, 0)
+        ev = next(e for e in cache["events"] if e["title"] == "Dentist")
+        uid = ev["uid"]
+        old_key = f"{uid}_0_{ev['start_utc']}"
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0)):
+            code, res_fire = self.run_cli([
+                "mark-alert-fired",
+                "--uid-b64", _b64_str(uid),
+                "--alert-key-b64", _b64_str(old_key),
+                "--summary-b64", _b64_str("Dentist"),
+                "--minutes", "0",
+            ])
+        self.assertEqual(code, 0)
+        self.assertIn(old_key, res_fire["fired_alerts"])
+
+        edit_payload = {"uid": uid, "start": "16:00", "end": "17:00"}
+        code, edited_cache = self.run_cli(["edit-event", "--b64", _b64_json(edit_payload)])
+        self.assertEqual(code, 0)
+        self.assertNotIn(old_key, edited_cache["fired_alerts"])
+        fired_disk = json.loads(ics_sync.config.FIRED_ALERTS_FILE.read_text(encoding="utf-8"))
+        self.assertNotIn(old_key, fired_disk)
+
+    def test_19_google_calendar_urls_html_rejection_and_b64_add_feed(self) -> None:
+        # 1. URL normalization for webcal, unencoded '#', /embed?src=, ?cid=, and missing /basic.ics
+        self.assertEqual(
+            ics_sync.utils._validate_feed_source("webcal://example.com/team.ics"),
+            "https://example.com/team.ics",
+        )
+        self.assertEqual(
+            ics_sync.utils._validate_feed_source("webcals://example.com/team.ics"),
+            "https://example.com/team.ics",
+        )
+        self.assertEqual(
+            ics_sync.utils._validate_feed_source(
+                "https://calendar.google.com/calendar/ical/en.usa#holiday@group.v.calendar.google.com/public/basic.ics"
+            ),
+            "https://calendar.google.com/calendar/ical/en.usa%23holiday@group.v.calendar.google.com/public/basic.ics",
+        )
+        self.assertEqual(
+            ics_sync.utils._validate_feed_source(
+                "https://calendar.google.com/calendar/embed?src=team@example.com&ctz=UTC"
+            ),
+            "https://calendar.google.com/calendar/ical/team%40example.com/public/basic.ics",
+        )
+        cid_val = base64.b64encode(b"mycal@group.calendar.google.com").decode("ascii").rstrip("=")
+        self.assertEqual(
+            ics_sync.utils._validate_feed_source(
+                f"https://calendar.google.com/calendar/r?cid={cid_val}"
+            ),
+            "https://calendar.google.com/calendar/ical/mycal%40group.calendar.google.com/public/basic.ics",
+        )
+        self.assertEqual(
+            ics_sync.utils._validate_feed_source(
+                "https://calendar.google.com/calendar/ical/user%40gmail.com/private-abc123/"
+            ),
+            "https://calendar.google.com/calendar/ical/user%40gmail.com/private-abc123/basic.ics",
+        )
+
+        # 2. --name-b64 and --url-b64 preserve shell metacharacters like '$token'
+        secret_url = "https://calendar.google.com/calendar/ical/user%40gmail.com/private-$token99/basic.ics"
+        code, feeds = self.run_cli([
+            "add-feed",
+            "--name-b64", _b64_str("My $Work Calendar"),
+            "--url-b64", _b64_str(secret_url),
+            "--color", "#039be5",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(feeds), 1)
+        self.assertEqual(feeds[0]["name"], "My $Work Calendar")
+        self.assertEqual(feeds[0]["url"], secret_url)
+
+        # 3. Google Calendar 404 hints distinguish /public/ vs /private-.../ URLs
+        dest = self.data_dir / "gcal_test.ics"
+        public_url = "https://calendar.google.com/calendar/ical/user%40gmail.com/public/basic.ics"
+        http_404_pub = urllib.error.HTTPError(public_url, 404, "Not Found", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=http_404_pub):
+            changed_pub, _, _, msg_pub = ics_sync.fetcher._download_ics(public_url, dest)
+        http_404_pub.close()
+        self.assertFalse(changed_pub)
+        self.assertIn("404", msg_pub)
+        self.assertIn("Secret address", msg_pub)
+
+        private_url = "https://calendar.google.com/calendar/ical/user%40gmail.com/private-deadbeef/basic.ics"
+        http_404_priv = urllib.error.HTTPError(private_url, 404, "Not Found", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=http_404_priv):
+            changed_priv, _, _, msg_priv = ics_sync.fetcher._download_ics(private_url, dest)
+        http_404_priv.close()
+        self.assertFalse(changed_priv)
+        self.assertIn("404", msg_priv)
+        self.assertIn("Secret address", msg_priv)
+        self.assertIn("/basic.ics", msg_priv)
+
+        # 4. 200 OK HTML response is rejected cleanly without writing dest as .ics
+        html_bytes = b"<!DOCTYPE html><html><title>Sign in</title></html>"
+        mock_resp = mock.MagicMock()
+        mock_resp.status = 200
+        mock_resp.getheader.return_value = ""
+        mock_resp.read.side_effect = [html_bytes, b""]
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+        with mock.patch("urllib.request.urlopen", return_value=mock_resp):
+            changed_html, _, _, msg_html = ics_sync.fetcher._download_ics(
+                "https://example.com/calendar.ics", dest
+            )
+        self.assertFalse(changed_html)
+        self.assertIn("HTML", msg_html)
+        self.assertFalse(dest.exists())
+
+    def test_20_multi_tz_event_crud(self) -> None:
+        tz_list = "UTC,Asia/Tokyo,America/New_York"
+        today_str = datetime.date.today().isoformat()
+        payload = {
+            "title": "Multi-TZ Sync",
+            "date": today_str,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "color": "#3daee9",
+        }
+        code, res = self.run_cli([
+            "add-event", "--b64", _b64_json(payload),
+            "--timezone", "UTC", "--tz-list", tz_list,
+        ])
+        self.assertEqual(code, 0)
+        for tz in ("UTC", "Asia/Tokyo", "America/New_York"):
+            self.assertIn(tz, res["tz_offsets"])
+            self.assertIn(tz, res["tz_abbrs"])
+        created = [e for e in res["events"] if e.get("title") == "Multi-TZ Sync"]
+        self.assertEqual(len(created), 1)
+        uid = created[0]["uid"]
+
+        edit_payload = dict(payload, uid=uid, title="Updated Multi-TZ")
+        code, res2 = self.run_cli([
+            "edit-event", "--b64", _b64_json(edit_payload),
+            "--timezone", "UTC", "--tz-list", tz_list,
+        ])
+        self.assertEqual(code, 0)
+        for tz in ("UTC", "Asia/Tokyo", "America/New_York"):
+            self.assertIn(tz, res2["tz_offsets"])
+        self.assertTrue(any(e.get("title") == "Updated Multi-TZ" for e in res2["events"]))
+
+        code, res3 = self.run_cli([
+            "delete-event", "--uid-b64", _b64_str(uid),
+            "--timezone", "UTC", "--tz-list", tz_list,
+        ])
+        self.assertEqual(code, 0)
+        for tz in ("UTC", "Asia/Tokyo", "America/New_York"):
+            self.assertIn(tz, res3["tz_offsets"])
+        self.assertFalse(any(e.get("uid") == uid for e in res3["events"]))
+
+    def test_21_local_ics_snapshot_survives_source_deletion_and_add_sync(self) -> None:
+        today_ics = datetime.date.today().strftime("%Y%m%d")
+        ics_file = pathlib.Path(self._tmp.name) / "external_source.ics"
+        ics_file.write_text(
+            "BEGIN:VCALENDAR\r\n"
+            "VERSION:2.0\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:local-snap-1@example.com\r\n"
+            "SUMMARY:Imported Local Event\r\n"
+            f"DTSTART:{today_ics}T090000Z\r\n"
+            f"DTEND:{today_ics}T100000Z\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            encoding="utf-8",
+        )
+        code, added = self.run_cli([
+            "add-feed", "--name", "Local Cal", "--url", str(ics_file), "--color", "#33b679", "--sync",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(added["action"], "feed-added")
+        fid = added["feed_id"]
+        self.assertTrue((ics_sync.config.FEEDS_DIR / f"{fid}.ics").is_file())
+        self.assertEqual(added["feeds"][0]["event_count"], 1)
+
+        # Delete the user's original source .ics file and resync
+        ics_file.unlink()
+        code, synced = self.run_cli(["sync", "--timezone", "UTC"])
+        self.assertEqual(code, 0)
+        self.assertTrue(any(e.get("uid") == "local-snap-1@example.com" for e in synced["events"]))
+        self.assertEqual(synced["feeds_status"][fid]["error"], "")
+
+    def test_22_custom_sound_b64_and_list_slideshow(self) -> None:
+        sound_file = pathlib.Path(self._tmp.name) / "custom_chime.ogg"
+        sound_file.write_bytes(b"OggS\x00dummy")
+
+        with (
+            mock.patch.object(ics_sync.alerts_cmds, "_send_desktop_notification", wraps=ics_sync.alerts_cmds._send_desktop_notification) as wrap_notif,
+            mock.patch.object(ics_sync.alerts_cmds, "_play_direct_sound") as mock_play,
+            mock.patch("shutil.which", return_value="/usr/bin/notify-send"),
+            mock.patch("subprocess.run"),
+        ):
+            code, res = self.run_cli([
+                "test-notification", "--direct-sound",
+                "--custom-sound-b64", _b64_str(str(sound_file)),
+            ])
+            self.assertEqual(code, 0)
+            self.assertEqual(res["custom_sound"], str(sound_file))
+            wrap_notif.assert_called_once()
+            mock_play.assert_called_once_with("timer", str(sound_file))
+
+            code, res_mute = self.run_cli([
+                "test-notification", "--no-sound", "--custom-sound-b64", _b64_str(str(sound_file)),
+            ])
+            self.assertEqual(code, 0)
+            self.assertFalse(res_mute["sound_enabled"])
+            self.assertEqual(mock_play.call_count, 1)
+
+        img_dir = pathlib.Path(self._tmp.name) / "wallpapers"
+        img_dir.mkdir()
+        (img_dir / "b.jpg").write_bytes(b"jpg")
+        (img_dir / "a.png").write_bytes(b"png")
+        (img_dir / "notes.txt").write_text("ignore me", encoding="utf-8")
+
+        code, listed = self.run_cli(["list-slideshow", "--folder-b64", _b64_str(str(img_dir))])
+        self.assertEqual(code, 0)
+        self.assertEqual(listed["action"], "slideshow-listed")
+        self.assertEqual(
+            [pathlib.Path(p).name for p in listed["slideshow_files"]],
+            ["a.png", "b.jpg"],
+        )

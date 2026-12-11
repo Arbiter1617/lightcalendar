@@ -21,7 +21,7 @@ Item {
     property bool isEdit: false
     property var editData: null
     property var defaultDate: new Date()
-    property var defaultNotifications: targetStore === "alarms" ? [0] : []
+    property var defaultNotifications: targetStore === "alarms" ? [0] : [15]
     property bool showBackButton: false
     property bool showSaveButton: true
 
@@ -37,10 +37,33 @@ Item {
     property string validationError: ""
     property string activeTimeTarget: "start"
 
+    readonly property var notifPresetMins: [0, 5, 10, 15, 30, 60, 120]
+
     signal saveRequested(var data)
     signal backRequested()
 
     Component.onCompleted: _resetFields()
+    Component.onDestruction: {
+        formAttachmentDialog.close();
+        formColorDialog.close();
+    }
+
+    ColorDialog {
+        id: formColorDialog
+        title: form.targetStore === "alarms" ? i18n("Alarm Color") : i18n("Event Color")
+        selectedColor: colorRow.selectedColor
+        onAccepted: colorRow.selectedColor = selectedColor.toString()
+    }
+
+    FileDialog {
+        id: formAttachmentDialog
+        title: i18n("Select Attachment")
+        onAccepted: {
+            var path = selectedFile.toString().replace("file://", "");
+            var name = path.substring(path.lastIndexOf("/") + 1);
+            attachmentModel.append({"filePath": path, "fileName": name});
+        }
+    }
 
     function parseTimeMinutes(raw) {
         var m = /^(\d{1,2}):(\d{2})$/.exec(String(raw || "").trim());
@@ -55,9 +78,7 @@ Item {
 
     function formatMinutesHHMM(totalMinutes) {
         var clamped = Math.min(23 * 60 + 59, Math.max(0, totalMinutes));
-        var hh = Math.floor(clamped / 60);
-        var mm = clamped % 60;
-        return (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm;
+        return ThemeUtils.pad2(Math.floor(clamped / 60)) + ":" + ThemeUtils.pad2(clamped % 60);
     }
 
     function openTimePicker(whichField, triggerItem) {
@@ -89,12 +110,11 @@ Item {
     }
 
     function _appendNotif(minutesVal) {
-        var presets = [0, 5, 10, 15, 30, 60, 120];
         var m = parseInt(minutesVal, 10);
         if (isNaN(m) || m < 0) m = 0;
         notifModel.append({
             "minutes": m,
-            "isCustom": presets.indexOf(m) === -1
+            "isCustom": form.notifPresetMins.indexOf(m) === -1
         });
     }
 
@@ -235,6 +255,22 @@ Item {
         }
     }
 
+    component FormCheckBox: QQC2.CheckBox {
+        id: fcb
+        checked: false
+        palette.windowText: form.textCol
+        contentItem: PlasmaComponents3.Label {
+            textFormat: Text.PlainText
+            text: fcb.text
+            font.family: form.fontFamily
+            font.pixelSize: 12
+            color: form.textCol
+            leftPadding: fcb.indicator.width + fcb.spacing
+            verticalAlignment: Text.AlignVCenter
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: Kirigami.Units.smallSpacing
@@ -303,13 +339,6 @@ Item {
                         accessibleLabel: i18n("Custom color picker")
                         onClicked: formColorDialog.open()
                     }
-
-                    ColorDialog {
-                        id: formColorDialog
-                        title: form.targetStore === "alarms" ? i18n("Alarm Color") : i18n("Event Color")
-                        selectedColor: colorRow.selectedColor
-                        onAccepted: colorRow.selectedColor = selectedColor.toString()
-                    }
                 }
 
                 FieldHeading {
@@ -328,21 +357,9 @@ Item {
                         Accessible.name: i18n("Event date (YYYY-MM-DD)")
                         validator: RegularExpressionValidator { regularExpression: /\d{4}-\d{2}-\d{2}/ }
                     }
-                    QQC2.CheckBox {
+                    FormCheckBox {
                         id: repeatsCheck
                         text: i18n("Repeats")
-                        checked: false
-                        palette.windowText: form.textCol
-                        contentItem: PlasmaComponents3.Label {
-                            textFormat: Text.PlainText
-                            text: repeatsCheck.text
-                            font.family: form.fontFamily
-                            font.pixelSize: 12
-                            color: form.textCol
-                            leftPadding: repeatsCheck.indicator.width + repeatsCheck.spacing
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
                     }
                 }
                 QQC2.ComboBox {
@@ -353,21 +370,9 @@ Item {
                     Accessible.name: i18n("Repeat frequency")
                 }
 
-                QQC2.CheckBox {
+                FormCheckBox {
                     id: allDayCheck
                     text: i18n("All day")
-                    checked: false
-                    palette.windowText: form.textCol
-                    contentItem: PlasmaComponents3.Label {
-                        textFormat: Text.PlainText
-                        text: allDayCheck.text
-                        font.family: form.fontFamily
-                        font.pixelSize: 12
-                        color: form.textCol
-                        leftPadding: allDayCheck.indicator.width + allDayCheck.spacing
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                 }
                 GridLayout {
                     visible: !allDayCheck.checked
@@ -397,17 +402,12 @@ Item {
                             }
                         }
                     }
-                    PlasmaComponents3.ToolButton {
+                    IconButton {
                         id: startClockBtn
                         objectName: "startClockButton"
-                        implicitWidth: 44
-                        implicitHeight: 44
                         icon.name: "clock"
-                        display: PlasmaComponents3.AbstractButton.IconOnly
+                        tooltipText: i18n("Pick time with clock dial")
                         Accessible.name: i18n("Choose start time with clock dial")
-                        QQC2.ToolTip.text: i18n("Pick time with clock dial")
-                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        QQC2.ToolTip.visible: hovered || visualFocus
                         onClicked: form.openTimePicker("start", startClockBtn)
                     }
 
@@ -429,17 +429,12 @@ Item {
                         Accessible.name: i18n("End time (HH:MM)")
                         validator: RegularExpressionValidator { regularExpression: /\d{1,2}:\d{2}/ }
                     }
-                    PlasmaComponents3.ToolButton {
+                    IconButton {
                         id: endClockBtn
                         visible: form.targetStore !== "alarms"
-                        implicitWidth: 44
-                        implicitHeight: 44
                         icon.name: "clock"
-                        display: PlasmaComponents3.AbstractButton.IconOnly
+                        tooltipText: i18n("Pick end time with clock dial")
                         Accessible.name: i18n("Choose end time with clock dial")
-                        QQC2.ToolTip.text: i18n("Pick end time with clock dial")
-                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        QQC2.ToolTip.visible: hovered || visualFocus
                         onClicked: form.openTimePicker("end", endClockBtn)
                     }
                 }
@@ -538,16 +533,13 @@ Item {
                                     font.pixelSize: 12
                                     color: form.textCol
                                 }
-                                PlasmaComponents3.ToolButton {
+                                IconButton {
                                     anchors.verticalCenter: parent.verticalCenter
                                     icon.name: "dialog-close"
                                     icon.width: 14
                                     icon.height: 14
-                                    implicitWidth: 44
-                                    implicitHeight: 44
+                                    tooltipText: i18n("Remove attachment")
                                     Accessible.name: i18n("Remove attachment %1", fileName)
-                                    QQC2.ToolTip.text: i18n("Remove attachment")
-                                    QQC2.ToolTip.visible: hovered || activeFocus
                                     onClicked: attachmentModel.remove(index)
                                 }
                             }
@@ -561,15 +553,6 @@ Item {
                     font.pixelSize: 12
                     Accessible.name: text
                     onClicked: formAttachmentDialog.open()
-                }
-                FileDialog {
-                    id: formAttachmentDialog
-                    title: i18n("Select Attachment")
-                    onAccepted: {
-                        var path = selectedFile.toString().replace("file://", "");
-                        var name = path.substring(path.lastIndexOf("/") + 1);
-                        attachmentModel.append({"filePath": path, "fileName": name});
-                    }
                 }
 
                 FieldHeading {
@@ -603,20 +586,12 @@ Item {
                                 Accessible.name: i18n("Notification timing")
                                 currentIndex: {
                                     if (isCustom) return 7;
-                                    var m = minutes;
-                                    if (m === 0)   return 0;
-                                    if (m === 5)   return 1;
-                                    if (m === 10)  return 2;
-                                    if (m === 15)  return 3;
-                                    if (m === 30)  return 4;
-                                    if (m === 60)  return 5;
-                                    if (m === 120) return 6;
-                                    return 7;
+                                    var idx = form.notifPresetMins.indexOf(minutes);
+                                    return idx >= 0 ? idx : 7;
                                 }
                                 onActivated: function(idx) {
-                                    var vals = [0, 5, 10, 15, 30, 60, 120, -1];
-                                    if (vals[idx] >= 0) {
-                                        notifModel.set(index, {"minutes": vals[idx], "isCustom": false});
+                                    if (idx >= 0 && idx < form.notifPresetMins.length) {
+                                        notifModel.set(index, {"minutes": form.notifPresetMins[idx], "isCustom": false});
                                     } else {
                                         notifModel.setProperty(index, "isCustom", true);
                                     }
@@ -632,15 +607,12 @@ Item {
                                 onValueModified: notifModel.setProperty(index, "minutes", value)
                                 Layout.preferredWidth: 80
                             }
-                            PlasmaComponents3.ToolButton {
+                            IconButton {
                                 icon.name: "dialog-close"
                                 icon.width: 14
                                 icon.height: 14
-                                implicitWidth: 44
-                                implicitHeight: 44
+                                tooltipText: i18n("Remove")
                                 Accessible.name: i18n("Remove notification")
-                                QQC2.ToolTip.text: i18n("Remove")
-                                QQC2.ToolTip.visible: hovered || activeFocus
                                 onClicked: notifModel.remove(index)
                             }
                         }
@@ -667,11 +639,7 @@ Item {
             ActionButton {
                 visible: form.showBackButton
                 variant: "subtle"
-                accentColor: form.accentCol
-                textColor: form.textCol
-                subTextColor: form.subTextCol
-                surfaceColor: form.bgCol
-                fontFamily: form.fontFamily
+                theme: form
                 iconSource: "go-previous"
                 text: i18n("Back")
                 Accessible.name: i18n("Back to Clock Tools")
@@ -684,11 +652,7 @@ Item {
                 objectName: "saveEventButton"
                 visible: form.showSaveButton
                 variant: "primary"
-                accentColor: form.accentCol
-                textColor: form.textCol
-                subTextColor: form.subTextCol
-                surfaceColor: form.bgCol
-                fontFamily: form.fontFamily
+                theme: form
                 iconSource: "document-save"
                 text: form.targetStore === "alarms"
                     ? (form.isEdit ? i18n("Update Alarm") : i18n("Save Alarm"))

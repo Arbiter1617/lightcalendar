@@ -116,6 +116,21 @@
         <entry name="astroSeasons" type="Bool">
             <default>true</default>
         </entry>
+        <entry name="feedsRevision" type="Int">
+            <default>0</default>
+        </entry>
+    </group>
+
+    <group name="Notifications">
+        <entry name="notificationSoundEnabled" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="notificationDirectSound" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="notificationCustomSound" type="String">
+            <default></default>
+        </entry>
     </group>
 
     <group name="TimeZones">
