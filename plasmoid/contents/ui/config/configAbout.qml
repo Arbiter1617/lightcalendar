@@ -41,13 +41,10 @@ KCM.SimpleKCM {
     }
 
     ColumnLayout {
-        anchors {
-            top: parent.top
-            left: parent.left
-            right: parent.right
-            topMargin: Kirigami.Units.largeSpacing * 2
-        }
+        width: aboutPage.flickable ? Math.max(0, aboutPage.flickable.width - aboutPage.leftPadding - aboutPage.rightPadding) : aboutPage.width
         spacing: Kirigami.Units.largeSpacing
+
+        Item { Layout.preferredHeight: Kirigami.Units.largeSpacing }
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true

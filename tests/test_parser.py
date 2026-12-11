@@ -87,3 +87,67 @@ class TestParser(TempDataDirMixin, unittest.TestCase):
         self.assertEqual(expanded[1]["master_uid"], "rec-1@example.com")
         self.assertTrue(expanded[1]["uid"].startswith("rec-1@example.com:"))
 
+    def test_13_teams_windows_tzid_vtimezone_and_join_urls(self) -> None:
+        ics = (
+            "BEGIN:VCALENDAR\r\n"
+            "VERSION:2.0\r\n"
+            "BEGIN:VTIMEZONE\r\n"
+            "TZID:X-Custom-Plus3\r\n"
+            "BEGIN:STANDARD\r\n"
+            "TZOFFSETFROM:+0300\r\n"
+            "TZOFFSETTO:+0300\r\n"
+            "END:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:teams-win-tz@example.com\r\n"
+            "SUMMARY:Teams Architecture Sync\r\n"
+            'DTSTART;TZID="India Standard Time":20261201T093000\r\n'
+            'DTEND;TZID="India Standard Time":20261201T103000\r\n'
+            "X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc\r\n"
+            "END:VEVENT\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:custom-vtz-meet@example.com\r\n"
+            "SUMMARY:Design Review\r\n"
+            "DTSTART;TZID=X-Custom-Plus3:20261201T120000\r\n"
+            "DTEND;TZID=X-Custom-Plus3:20261201T130000\r\n"
+            "DESCRIPTION:Join via https://meet.google.com/abc-defg-hij.\\n\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR\r\n"
+        )
+        events = ics_sync.parse_ics_file(ics)
+        by_uid = {ev["uid"]: ev for ev in events}
+
+        teams_ev = by_uid["teams-win-tz@example.com"]
+        expected_ist = datetime.datetime(2026, 12, 1, 4, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(teams_ev["dtstart"], expected_ist)
+        self.assertEqual(
+            teams_ev["url"],
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc",
+        )
+
+        meet_ev = by_uid["custom-vtz-meet@example.com"]
+        expected_plus3 = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(meet_ev["dtstart"], expected_plus3)
+        self.assertEqual(meet_ev["url"], "https://meet.google.com/abc-defg-hij")
+
+        cached = ics_sync._ics_events_to_cache(
+            events,
+            "f1",
+            "Teams",
+            "#6264a7",
+            "UTC",
+            range_start=datetime.date(2026, 11, 25),
+            range_end=datetime.date(2026, 12, 10),
+        )
+        by_cached_uid = {ev["uid"]: ev for ev in cached}
+        self.assertEqual(by_cached_uid["teams-win-tz@example.com"]["start_utc"], int(expected_ist.timestamp()))
+        self.assertEqual(
+            by_cached_uid["teams-win-tz@example.com"]["join_link"],
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc",
+        )
+        self.assertEqual(by_cached_uid["custom-vtz-meet@example.com"]["start_utc"], int(expected_plus3.timestamp()))
+        self.assertEqual(
+            by_cached_uid["custom-vtz-meet@example.com"]["join_link"],
+            "https://meet.google.com/abc-defg-hij",
+        )
+

@@ -124,7 +124,7 @@ Click the stopwatch icon in the header to switch the left pane between your even
 │   ├── ics_sync.py             # CLI entrypoint invoked on demand by Plasma
 │   └── ics_sync/               # Parser, fetcher, alarms, holidays, cache, storage modules
 ├── tests/                      # Unit tests (parser, storage, alarms, holidays, CLI)
-└── docs/                       # Design spec, audit history, and README screenshots
+└── docs/                       # Design spec and README screenshots
 ```
 
 ## Development and Testing
@@ -135,7 +135,7 @@ Run the Python unit test suite without modifying local user data (`tests/` isola
 python3 -m unittest discover -s tests -v
 ```
 
-All 16 tests cover ICS parsing, `RRULE`/`EXDATE`/`RECURRENCE-ID` expansion, storage locking/permissions, alarms CRUD, timers persistence, Pomodoro alert dispatching, timezone lookups, and sliding cache window behavior.
+All 24 unit tests cover ICS parsing, `RRULE`/`EXDATE`/`RECURRENCE-ID` expansion, storage locking/permissions, alarms CRUD, timers persistence, Pomodoro alert dispatching, timezone lookups, custom sound/ICS snapshot behavior, and sliding cache window behavior.
 
 ## License
 

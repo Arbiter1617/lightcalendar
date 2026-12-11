@@ -14,15 +14,17 @@ import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCM
 import org.kde.plasma.plasma5support as Plasma5Support
 import "../../code/ThemeUtils.js" as ThemeUtils
-import "../../code/WorldMapData.js" as WorldMapData
+import "../components"
 
-KCM.SimpleKCM {
+KCM.AbstractKCM {
     id: root
+    framedView: false
 
     property string cfg_mainTimeZone
     property var cfg_selectedTimeZones: []
     property alias cfg_wheelSwitchTimeZone: wheelSwitchCheck.checked
 
+    property bool alive: true
     property bool showAddView: false
     property string selectedCandidate: ""
     property string selectedCandidateCity: ""
@@ -39,9 +41,17 @@ KCM.SimpleKCM {
 
     readonly property string helperPath: StandardPaths.writableLocation(StandardPaths.GenericDataLocation).toString().replace(/^file:\/\//, "") + "/lightcalendar/ics_sync.py"
 
+    Component.onDestruction: {
+        root.alive = false;
+        var active = executable.connectedSources ? executable.connectedSources.slice() : [];
+        for (var i = 0; i < active.length; i++) {
+            executable.disconnectSource(active[i]);
+        }
+    }
+
     Timer {
         interval: 30000
-        running: true
+        running: root.alive
         repeat: true
         onTriggered: root.clockTick++
     }
@@ -53,6 +63,7 @@ KCM.SimpleKCM {
 
         onNewData: function(source, data) {
             disconnectSource(source);
+            if (!root.alive) return;
             var stdout = (data["stdout"] || "").trim();
             var stderr = (data["stderr"] || "").trim();
             var exitCode = data["exit code"];
@@ -70,7 +81,9 @@ KCM.SimpleKCM {
             }
         }
 
-        function exec(cmd) { connectSource(cmd); }
+        function exec(cmd) {
+            if (root.alive) connectSource(cmd);
+        }
     }
 
     function selectCandidate(tzId, city, countryName) {
@@ -233,6 +246,7 @@ KCM.SimpleKCM {
                 }
             }
             Qt.callLater(function() {
+                if (!root.alive || !tzListView) return;
                 if (tzListView.contentY > tzListView.originY && tzListView.contentY + tzListView.height > tzListView.contentHeight + tzListView.originY) {
                     tzListView.returnToBounds();
                 }
@@ -246,6 +260,7 @@ KCM.SimpleKCM {
         if (root.showAddView) {
             root.mapRevision++;
             Qt.callLater(function() {
+                if (!root.alive || !tzListView) return;
                 tzListView.contentY = tzListView.originY;
                 tzListView.lastOriginY = tzListView.originY;
             });
@@ -368,13 +383,10 @@ KCM.SimpleKCM {
                                 color: Kirigami.Theme.textColor
                             }
 
-                            QQC2.ToolButton {
-                                implicitWidth: 44
-                                implicitHeight: 44
+                            KcmIconButton {
                                 icon.name: "edit-delete-remove"
+                                tooltipText: i18n("Remove")
                                 Accessible.name: i18n("Remove %1", cityName(tzId))
-                                QQC2.ToolTip.text: i18n("Remove")
-                                QQC2.ToolTip.visible: hovered || activeFocus
                                 onClicked: {
                                     var newList = [];
                                     for (var i = 0; i < cfg_selectedTimeZones.length; i++) {
@@ -425,13 +437,10 @@ KCM.SimpleKCM {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
 
-                QQC2.ToolButton {
-                    implicitWidth: 44
-                    implicitHeight: 44
+                KcmIconButton {
                     icon.name: "go-previous"
+                    tooltipText: i18n("Back")
                     Accessible.name: i18n("Back to configured time zones")
-                    QQC2.ToolTip.text: i18n("Back")
-                    QQC2.ToolTip.visible: hovered || activeFocus
                     onClicked: {
                         root.showAddView = false;
                         root.selectCandidate("", "", "");
@@ -477,234 +486,16 @@ KCM.SimpleKCM {
                             anchors.right: parent.right
                             spacing: Kirigami.Units.smallSpacing
 
-                            Rectangle {
-                                id: mapFrame
+                            TimeZoneMap {
                                 Layout.fillWidth: true
                                 Layout.minimumHeight: Kirigami.Units.gridUnit * 12
                                 Layout.preferredHeight: Math.max(240, Math.min(340, Math.round((headerCol.width > 0 ? headerCol.width : 740) / 2.35)))
-                                radius: 6
-                                color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.04)
-                                border.color: activeFocus
-                                    ? Kirigami.Theme.highlightColor
-                                    : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.38)
-                                border.width: activeFocus ? 2 : 1
-                                clip: true
-                                activeFocusOnTab: true
-                                focusPolicy: Qt.StrongFocus
-                                Accessible.role: Accessible.Pane
-                                Accessible.name: i18n("Timezone world map. Use Left or Right arrow keys to cycle cities, or use the searchable list below.")
-
-                                property real mapZoom: 1.0
-                                property int keyboardDotIndex: -1
-
-                                function stepMarker(delta) {
-                                    if (root.allTimeZones.length === 0) return;
-                                    if (keyboardDotIndex < 0) {
-                                        keyboardDotIndex = 0;
-                                    } else {
-                                        keyboardDotIndex = (keyboardDotIndex + delta + root.allTimeZones.length) % root.allTimeZones.length;
-                                    }
-                                    var chosen = root.allTimeZones[keyboardDotIndex];
-                                    root.selectCandidate(chosen.id || chosen.tz || "", chosen.city || "", chosen.country_name || chosen.country || "");
-                                    worldCanvas.hoveredDotIndex = keyboardDotIndex;
-                                    worldCanvas.requestPaint();
-                                }
-
-                                Keys.onLeftPressed: function(event) { event.accepted = true; stepMarker(-1); }
-                                Keys.onRightPressed: function(event) { event.accepted = true; stepMarker(1); }
-
-                                Canvas {
-                                    id: worldCanvas
-                                    anchors.fill: parent
-
-                                    property int hoveredDotIndex: -1
-                                    readonly property real maxLat: 84.0
-                                    readonly property real minLat: -76.0
-
-                                    Connections {
-                                        target: root
-                                        function onMapRevisionChanged() {
-                                            worldCanvas.requestPaint();
-                                        }
-                                    }
-
-                                    onPaint: {
-                                        var ctx = getContext("2d");
-                                        var w = width;
-                                        var h = height;
-                                        ctx.clearRect(0, 0, w, h);
-
-                                        // Subtle graticule lines for orientation (equator, tropics spacing, prime meridian)
-                                        ctx.strokeStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.07);
-                                        ctx.lineWidth = 1;
-                                        var lats = [60, 30, 0, -30, -60];
-                                        for (var gi = 0; gi < lats.length; gi++) {
-                                            var gy = latToY(lats[gi], h);
-                                            ctx.beginPath();
-                                            ctx.moveTo(0, gy);
-                                            ctx.lineTo(w, gy);
-                                            ctx.stroke();
-                                        }
-                                        var lons = [-120, -60, 0, 60, 120];
-                                        for (var gj = 0; gj < lons.length; gj++) {
-                                            var gx = lonToX(lons[gj], w);
-                                            ctx.beginPath();
-                                            ctx.moveTo(gx, 0);
-                                            ctx.lineTo(gx, h);
-                                            ctx.stroke();
-                                        }
-
-                                        ctx.strokeStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.24);
-                                        ctx.lineWidth = 0.8;
-                                        ctx.fillStyle = Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.14);
-
-                                        drawContinents(ctx, w, h);
-
-                                        for (var i = 0; i < root.allTimeZones.length; i++) {
-                                            var tz = root.allTimeZones[i];
-                                            var tzId = tz.id || tz.tz || "";
-                                            var px = lonToX(tz.lon, w);
-                                            var py = latToY(tz.lat, h);
-                                            var isSelected = (tzId === root.selectedCandidate);
-                                            var isHovered = (i === hoveredDotIndex);
-
-                                            var dotR = (isSelected || isHovered) ? 5.0 : 3.0;
-                                            ctx.beginPath();
-                                            ctx.arc(px, py, dotR, 0, 2 * Math.PI);
-
-                                            if (isSelected) {
-                                                ctx.fillStyle = Kirigami.Theme.highlightColor.toString();
-                                            } else if (isHovered) {
-                                                ctx.fillStyle = Kirigami.Theme.activeTextColor.toString();
-                                            } else {
-                                                ctx.fillStyle = Kirigami.Theme.textColor.toString();
-                                            }
-                                            ctx.fill();
-
-                                            if (isSelected || isHovered) {
-                                                ctx.strokeStyle = Kirigami.Theme.backgroundColor.toString();
-                                                ctx.lineWidth = 1.5;
-                                                ctx.stroke();
-                                            }
-                                        }
-                                    }
-
-                                    function lonToX(lon, w) {
-                                        var base = ((lon + 180) / 360) * w;
-                                        return (base - w * 0.5) * mapFrame.mapZoom + w * 0.5;
-                                    }
-
-                                    function latToY(lat, h) {
-                                        var clamped = Math.max(minLat, Math.min(maxLat, lat));
-                                        var base = ((maxLat - clamped) / (maxLat - minLat)) * h;
-                                        return (base - h * 0.5) * mapFrame.mapZoom + h * 0.5;
-                                    }
-
-                                    function drawContinents(ctx, w, h) {
-                                        var polys = WorldMapData.LAND_POLYGONS;
-                                        for (var p = 0; p < polys.length; p++) {
-                                            var flat = polys[p];
-                                            if (flat.length < 6) continue;
-                                            ctx.beginPath();
-                                            ctx.moveTo(lonToX(flat[0], w), latToY(flat[1], h));
-                                            for (var i = 2; i < flat.length; i += 2) {
-                                                ctx.lineTo(lonToX(flat[i], w), latToY(flat[i + 1], h));
-                                            }
-                                            ctx.closePath();
-                                            ctx.fill();
-                                            ctx.stroke();
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-
-                                        onClicked: function(mouse) {
-                                            var idx = findNearestDot(mouse.x, mouse.y);
-                                            if (idx >= 0) {
-                                                var chosen = root.allTimeZones[idx];
-                                                root.selectCandidate(chosen.id || chosen.tz || "", chosen.city || "", chosen.country_name || chosen.country || "");
-                                            }
-                                        }
-
-                                        onPositionChanged: function(mouse) {
-                                            var idx = findNearestDot(mouse.x, mouse.y);
-                                            if (idx !== worldCanvas.hoveredDotIndex) {
-                                                worldCanvas.hoveredDotIndex = idx;
-                                                worldCanvas.requestPaint();
-                                            }
-                                        }
-
-                                        onExited: {
-                                            worldCanvas.hoveredDotIndex = -1;
-                                            worldCanvas.requestPaint();
-                                        }
-
-                                        function findNearestDot(mx, my) {
-                                            var best = -1;
-                                            var bestDist = 20 * 20;
-                                            for (var i = 0; i < root.allTimeZones.length; i++) {
-                                                var tz = root.allTimeZones[i];
-                                                var px = worldCanvas.lonToX(tz.lon, worldCanvas.width);
-                                                var py = worldCanvas.latToY(tz.lat, worldCanvas.height);
-                                                var dx = px - mx;
-                                                var dy = py - my;
-                                                var d = dx * dx + dy * dy;
-                                                if (d < bestDist) {
-                                                    bestDist = d;
-                                                    best = i;
-                                                }
-                                            }
-                                            return best;
-                                        }
-                                    }
-
-                                    QQC2.ToolTip {
-                                        id: dotTooltip
-                                        visible: worldCanvas.hoveredDotIndex >= 0
-                                        text: {
-                                            if (worldCanvas.hoveredDotIndex < 0 || worldCanvas.hoveredDotIndex >= root.allTimeZones.length) {
-                                                return "";
-                                            }
-                                            var tz = root.allTimeZones[worldCanvas.hoveredDotIndex];
-                                            return root.formatLocationLabel(tz.city, tz.country_name) + "\n" + (tz.id || tz.tz);
-                                        }
-                                        delay: 0
-                                    }
-                                }
-
-                                RowLayout {
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    anchors.margins: Kirigami.Units.smallSpacing
-                                    spacing: 4
-
-                                    QQC2.ToolButton {
-                                        implicitWidth: 44
-                                        implicitHeight: 44
-                                        icon.name: "zoom-in"
-                                        Accessible.name: i18n("Zoom in map")
-                                        QQC2.ToolTip.text: i18n("Zoom in")
-                                        QQC2.ToolTip.visible: hovered || activeFocus
-                                        onClicked: {
-                                            mapFrame.mapZoom = Math.min(mapFrame.mapZoom + 0.5, 3.0);
-                                            worldCanvas.requestPaint();
-                                        }
-                                    }
-                                    QQC2.ToolButton {
-                                        implicitWidth: 44
-                                        implicitHeight: 44
-                                        icon.name: "zoom-out"
-                                        Accessible.name: i18n("Zoom out map")
-                                        QQC2.ToolTip.text: i18n("Zoom out")
-                                        QQC2.ToolTip.visible: hovered || activeFocus
-                                        onClicked: {
-                                            mapFrame.mapZoom = Math.max(mapFrame.mapZoom - 0.5, 1.0);
-                                            worldCanvas.requestPaint();
-                                        }
-                                    }
+                                timeZones: root.allTimeZones
+                                selectedCandidate: root.selectedCandidate
+                                activeView: root.showAddView
+                                mapRevision: root.mapRevision
+                                onCandidateSelected: function(tzId, city, countryName) {
+                                    root.selectCandidate(tzId, city, countryName);
                                 }
                             }
 

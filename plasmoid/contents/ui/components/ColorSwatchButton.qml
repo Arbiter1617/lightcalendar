@@ -11,7 +11,7 @@ import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 import "../../code/ThemeUtils.js" as ThemeUtils
 
-QQC2.AbstractButton {
+ThemedButtonBase {
     id: swatch
 
     property color swatchColor: "#3daee9"
@@ -25,8 +25,6 @@ QQC2.AbstractButton {
     implicitHeight: 44
     checkable: !customPicker
     checked: selected
-    activeFocusOnTab: true
-    focusPolicy: Qt.StrongFocus
 
     Accessible.role: customPicker ? Accessible.Button : Accessible.RadioButton
     Accessible.name: swatch.accessibleLabel
@@ -35,29 +33,13 @@ QQC2.AbstractButton {
     QQC2.ToolTip.text: swatch.accessibleLabel
     QQC2.ToolTip.visible: swatch.hovered || swatch.activeFocus
 
-    Keys.onReturnPressed: function(event) {
-        if (swatch.enabled) {
-            event.accepted = true;
-            swatch.clicked();
-        }
-    }
-    Keys.onEnterPressed: function(event) {
-        if (swatch.enabled) {
-            event.accepted = true;
-            swatch.clicked();
-        }
-    }
-
-    background: Rectangle {
-        radius: 6
-        color: swatch.down
-            ? Qt.rgba(swatch.labelInkColor.r, swatch.labelInkColor.g, swatch.labelInkColor.b, 0.16)
-            : (swatch.hovered
-                ? Qt.rgba(swatch.labelInkColor.r, swatch.labelInkColor.g, swatch.labelInkColor.b, 0.08)
-                : "transparent")
-        border.width: swatch.activeFocus ? 2 : 0
-        border.color: swatch.focusRingColor
-    }
+    bgColor: swatch.down
+        ? Qt.rgba(swatch.labelInkColor.r, swatch.labelInkColor.g, swatch.labelInkColor.b, 0.16)
+        : (swatch.hovered
+            ? Qt.rgba(swatch.labelInkColor.r, swatch.labelInkColor.g, swatch.labelInkColor.b, 0.08)
+            : "transparent")
+    borderWidth: swatch.activeFocus ? 2 : 0
+    borderColor: swatch.focusRingColor
 
     contentItem: Item {
         Rectangle {
@@ -82,9 +64,5 @@ QQC2.AbstractButton {
                     : ThemeUtils.contrastInk(swatch.swatchColor)
             }
         }
-    }
-
-    HoverHandler {
-        cursorShape: swatch.enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
     }
 }

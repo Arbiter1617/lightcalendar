@@ -7,7 +7,65 @@ import json
 import time
 from typing import Any
 
-from . import alarms, config, holidays, parser, storage, utils
+from . import alarms, astro, config, holidays, parser, storage, utils
+
+def _attach_live_runtime_state(
+    cache: dict[str, Any],
+    tz_name: str | None = None,
+    extra_tzs: list[str] | None = None,
+    *,
+    is_custom_window: bool = False,
+) -> dict[str, Any]:
+    """Attach live timers, fired alerts, and timezone metadata to a cache payload."""
+    with storage.FileLock("timers", shared=True):
+        timers = storage._read_json(config.TIMERS_FILE, [])
+    with storage.FileLock("alerts", shared=True):
+        fired_alerts_file = storage._read_json(config.FIRED_ALERTS_FILE, {})
+    cache["timers"] = timers if isinstance(timers, list) else []
+    fired = dict(cache.get("fired_alerts", {})) if isinstance(cache.get("fired_alerts"), dict) else {}
+    if isinstance(fired_alerts_file, dict):
+        fired.update(fired_alerts_file)
+    cache["fired_alerts"] = fired
+    tz_names = [tz_name] if tz_name else []
+    if extra_tzs:
+        tz_names.extend(extra_tzs)
+    cache["tz_offsets"] = utils._collect_tz_offsets(tz_names)
+    cache["tz_abbrs"] = utils._collect_tz_abbrs(tz_names)
+    cache["local_tz_id"] = utils._get_local_iana_id()
+    cache["is_custom_window"] = is_custom_window
+    return cache
+
+
+def _extract_builtin_flags(
+    existing_cache: dict[str, Any] | None,
+    *,
+    holidays_enabled: bool | None = None,
+    holidays_region: str | None = None,
+    astro_enabled: bool | None = None,
+    astro_lunar: bool | None = None,
+    astro_seasons: bool | None = None,
+) -> tuple[bool, str, bool, bool, bool]:
+    """Resolve effective built-in holiday/astro flags from overrides or stored cache metadata."""
+    base = existing_cache if isinstance(existing_cache, dict) else {}
+    h_enabled = bool(base.get("_holidays_enabled", False)) if holidays_enabled is None else holidays_enabled
+    h_region = str(base.get("_holidays_region", "")) if not holidays_region else holidays_region
+    a_enabled = bool(base.get("_astro_enabled", False)) if astro_enabled is None else astro_enabled
+    a_lunar = bool(base.get("_astro_lunar", True)) if astro_lunar is None else astro_lunar
+    a_seasons = bool(base.get("_astro_seasons", True)) if astro_seasons is None else astro_seasons
+    return h_enabled, h_region, a_enabled, a_lunar, a_seasons
+
+
+def _apply_builtin_flags(
+    cache: dict[str, Any],
+    flags: tuple[bool, str, bool, bool, bool],
+) -> None:
+    """Persist built-in calendar settings on the cache dictionary."""
+    cache["_holidays_enabled"] = flags[0]
+    cache["_holidays_region"] = flags[1]
+    cache["_astro_enabled"] = flags[2]
+    cache["_astro_lunar"] = flags[3]
+    cache["_astro_seasons"] = flags[4]
+
 
 def _rebuild_cache(
     feeds: list[dict[str, Any]],
@@ -24,7 +82,7 @@ def _rebuild_cache(
 ) -> dict[str, Any]:
     """
     Rebuild events_cache.json from ICS files, local events, holidays, and
-    astronomical data. Preserves fired_alerts and feeds_status from existing cache.
+    astronomical data. Preserves feeds_status and attaches live runtime state.
     """
     all_events: list[dict[str, Any]] = []
     def_start, def_end = config.default_window()
@@ -33,11 +91,7 @@ def _rebuild_cache(
 
     if existing_cache is None:
         existing_cache = storage._read_json(config.CACHE_FILE, {})
-    fired_alerts = dict(existing_cache.get("fired_alerts", {}))
-    fired_alerts_file = storage._read_json(config.FIRED_ALERTS_FILE, {})
-    if isinstance(fired_alerts_file, dict):
-        fired_alerts.update(fired_alerts_file)
-    feeds_status = existing_cache.get("feeds_status", {})
+    feeds_status = existing_cache.get("feeds_status", {}) if isinstance(existing_cache, dict) else {}
 
     # 1. ICS feed events
     for feed in feeds:
@@ -75,11 +129,8 @@ def _rebuild_cache(
             alarm_events = parser._ics_events_to_cache(
                 raw_alarms, "alarms", "Alarms", "#c62828", tz_name,
                 floating_as_local=True, range_start=r_start, range_end=r_end,
+                event_cls=parser.AlarmEvent,
             )
-            for ev in alarm_events:
-                ev["source_type"] = "alarm"
-                ev["feed_id"] = "alarms"
-                ev["feed_name"] = "Alarms"
             all_events.extend(alarm_events)
         except (OSError, IOError) as e:
             utils._stderr(f"Warning: Failed to read alarms.ics: {e}")
@@ -99,34 +150,22 @@ def _rebuild_cache(
 
     # 5. Astronomical events
     if astro_enabled:
-        all_events.extend(holidays._compute_astronomical_events(
+        all_events.extend(astro._compute_astronomical_events(
             lunar_enabled=astro_lunar, seasons_enabled=astro_seasons,
             range_start=r_start, range_end=r_end,
         ))
 
-    # 6. Timers read from timers.json for single-call UI sync
-    timers = storage._read_json(config.TIMERS_FILE, [])
-    tz_names = [tz_name] if tz_name else []
-    if extra_tz_names:
-        tz_names.extend(extra_tz_names)
-    tz_offsets = utils._collect_tz_offsets(tz_names)
-    tz_abbrs = utils._collect_tz_abbrs(tz_names)
-    local_tz_id = utils._get_local_iana_id()
-
-    cache = {
+    cache: dict[str, Any] = {
         "last_updated": utils._fmt_timestamp(),
         "window_start": r_start.isoformat(),
         "window_end": r_end.isoformat(),
-        "is_custom_window": False,
-        "fired_alerts": fired_alerts,
         "feeds_status": feeds_status,
-        "tz_offsets": tz_offsets,
-        "tz_abbrs": tz_abbrs,
-        "local_tz_id": local_tz_id,
         "events": all_events,
-        "timers": timers,
     }
-    return cache
+    return _attach_live_runtime_state(
+        cache, tz_name, extra_tz_names,
+        is_custom_window=(range_start is not None or range_end is not None),
+    )
 
 
 def _merge_feeds_with_status(feeds: list[dict[str, Any]], cache: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -147,24 +186,29 @@ def _merge_feeds_with_status(feeds: list[dict[str, Any]], cache: dict[str, Any] 
     return enriched
 
 
-def _rebuild_and_write_cache(tz_name: str | None = None) -> None:
-    """Rebuild the full cache and write atomically."""
+def _write_cache_snapshot(cache: dict[str, Any]) -> None:
+    """Persist compact cache snapshot (keeping fired_alerts authoritative in fired_alerts.json)."""
+    to_write = dict(cache)
+    to_write.pop("fired_alerts", None)
+    to_write.pop("is_custom_window", None)
+    storage._atomic_write_json(config.CACHE_FILE, to_write)
+
+
+def _rebuild_and_write_cache(
+    tz_name: str | None = None,
+    extra_tz_names: list[str] | None = None,
+) -> dict[str, Any]:
+    """Rebuild the full cache, persist to disk, and return the hydrated payload."""
     with storage.FileLock("feeds", shared=True):
         feeds = storage._read_json(config.FEEDS_FILE, [])
     with storage.FileLock("cache"):
         existing = storage._read_json(config.CACHE_FILE, {})
-        h_enabled = existing.get("_holidays_enabled", False)
-        h_region = existing.get("_holidays_region", "")
-        a_enabled = existing.get("_astro_enabled", False)
-        a_lunar = existing.get("_astro_lunar", True)
-        a_seasons = existing.get("_astro_seasons", True)
+        flags = _extract_builtin_flags(existing)
         cache = _rebuild_cache(
-            feeds, tz_name, h_enabled, h_region, a_enabled, existing,
-            astro_lunar=a_lunar, astro_seasons=a_seasons,
+            feeds, tz_name, flags[0], flags[1], flags[2], existing,
+            astro_lunar=flags[3], astro_seasons=flags[4],
+            extra_tz_names=extra_tz_names,
         )
-        cache["_holidays_enabled"] = h_enabled
-        cache["_holidays_region"] = h_region
-        cache["_astro_enabled"] = a_enabled
-        cache["_astro_lunar"] = a_lunar
-        cache["_astro_seasons"] = a_seasons
-        storage._atomic_write_json(config.CACHE_FILE, cache)
+        _apply_builtin_flags(cache, flags)
+        _write_cache_snapshot(cache)
+        return cache

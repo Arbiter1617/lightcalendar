@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import pathlib
 import stat
 import threading
 import unittest
@@ -56,4 +57,29 @@ class TestHolidaysAndTimezones(TempDataDirMixin, unittest.TestCase):
             self.assertIn("UK", by_id["Europe/London"]["search_terms"])
         if "America/New_York" in by_id:
             self.assertIn("United States", by_id["America/New_York"]["search_terms"])
+
+    def test_09_us_floating_holidays_2026_and_kholidays_prefix(self) -> None:
+        floating = {name: dt for dt, name in ics_sync.holidays._floating_holidays_us(2026)}
+        self.assertEqual(floating["Martin Luther King Jr. Day"], datetime.date(2026, 1, 19))
+        self.assertEqual(floating["Presidents' Day"], datetime.date(2026, 2, 16))
+        self.assertEqual(floating["Memorial Day"], datetime.date(2026, 5, 25))
+        self.assertEqual(floating["Labor Day"], datetime.date(2026, 9, 7))
+        self.assertEqual(floating["Columbus Day"], datetime.date(2026, 10, 12))
+        self.assertEqual(floating["Thanksgiving Day"], datetime.date(2026, 11, 26))
+
+        kdir = pathlib.Path(self._tmp.name) / "kholidays_plan2"
+        kdir.mkdir()
+        (kdir / "holiday_in1_other").write_text("1/1 WrongPrefix\n", encoding="utf-8")
+        (kdir / "holiday_in_hi").write_text("1/26 HindiDay\n", encoding="utf-8")
+        (kdir / "holiday_in_en-gb").write_text("8/15 Independence Day\n", encoding="utf-8")
+
+        orig_path = ics_sync.holidays.pathlib.Path
+        def _fake_path(arg: str):
+            if arg == "/usr/share/kf6/kholidays/plan2/":
+                return kdir
+            return orig_path(arg)
+
+        with mock.patch.object(ics_sync.holidays.pathlib, "Path", side_effect=_fake_path):
+            loaded = ics_sync.holidays._load_holidays("in")
+        self.assertEqual(loaded, [(8, 15, "Independence Day")])
 
