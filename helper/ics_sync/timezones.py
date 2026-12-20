@@ -70,6 +70,28 @@ def _load_iso3166_countries() -> dict[str, str]:
     return mapping
 
 
+def _tz_country_map() -> dict[str, str]:
+    """Return a map from IANA timezone ID to primary ISO 3166-1 alpha-2 country code."""
+    zone_file = pathlib.Path("/usr/share/zoneinfo/zone1970.tab")
+    mapping: dict[str, str] = {}
+    if not zone_file.is_file():
+        return mapping
+    try:
+        with open(zone_file, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) >= 3:
+                    codes = [c.strip().upper() for c in parts[0].split(",") if c.strip()]
+                    if codes:
+                        mapping[parts[2]] = codes[0]
+    except OSError:
+        pass
+    return mapping
+
+
 def _list_timezones() -> list[dict[str, Any]]:
     """Parse /usr/share/zoneinfo/zone1970.tab and iso3166.tab into a JSON-friendly list."""
     zone_file = pathlib.Path("/usr/share/zoneinfo/zone1970.tab")

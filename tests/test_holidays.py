@@ -1,43 +1,60 @@
-"""Tests for holidays, astronomical events, and timezones."""
+"""Tests for Google holiday presets, astronomical events, and timezones."""
 
 from __future__ import annotations
 
 import datetime
-import json
-import pathlib
-import stat
-import threading
 import unittest
 from unittest import mock
 
-from helpers import TempDataDirMixin, _b64_json, _b64_str, ics_sync
+from helpers import TempDataDirMixin, ics_sync
 
 
 class TestHolidaysAndTimezones(TempDataDirMixin, unittest.TestCase):
-    def test_07_builtin_holidays_and_astronomical(self) -> None:
+    def test_07_add_holiday_preset_feed_and_astronomical(self) -> None:
         year = datetime.date.today().year
-        holidays = ics_sync._compute_holiday_events(
-            "us",
-            range_start=datetime.date(year, 1, 1),
-            range_end=datetime.date(year, 12, 31),
+        cn_ics = (
+            "BEGIN:VCALENDAR\r\n"
+            "VERSION:2.0\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:cn-ny@google.com\r\n"
+            f"DTSTART;VALUE=DATE:{year}0101\r\n"
+            f"DTEND;VALUE=DATE:{year}0102\r\n"
+            "SUMMARY:New Year's Day\r\n"
+            "END:VEVENT\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:cn-qm@google.com\r\n"
+            f"DTSTART;VALUE=DATE:{year}0405\r\n"
+            f"DTEND;VALUE=DATE:{year}0406\r\n"
+            "SUMMARY:Qing Ming Jie\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR\r\n"
         )
-        self.assertGreater(len(holidays), 0)
-        names = {h["title"] for h in holidays}
-        self.assertIn("New Year's Day", names)
-        self.assertIn("Christmas Day", names)
+        with mock.patch.object(
+            ics_sync.fetcher,
+            "_download_ics",
+            side_effect=lambda url, dest, etag="", lm="": (
+                dest.write_text(cn_ics, encoding="utf-8") or True, '"h-etag"', "", ""
+            ),
+        ):
+            code, res = self.run_cli(["add-holiday-feed", "--region", "auto", "--timezone", "Asia/Shanghai"])
+        self.assertEqual(code, 0)
+        self.assertEqual(res["action"], "feed-added")
+        self.assertEqual(len(res["feeds"]), 1)
+        feed = res["feeds"][0]
+        self.assertEqual(feed["name"], "Holidays (China)")
+        self.assertIn("en.china.official", feed["url"])
+        self.assertEqual(feed["auto_minutes"], 1440)
+        self.assertEqual(feed["status"], "ok")
 
-        win_start, win_end = ics_sync.config.default_window()
-        win_holidays = ics_sync._compute_holiday_events("us")
-        for ev in win_holidays:
-            ev_d = datetime.date.fromisoformat(ev["date"])
-            self.assertGreaterEqual(ev_d, win_start)
-            self.assertLessEqual(ev_d, win_end)
+        code, cache = self.run_cli(["read-cache", "--timezone", "Asia/Shanghai"])
+        self.assertEqual(code, 0)
+        titles = {e["title"] for e in cache["events"] if e["feed_id"] == feed["id"]}
+        self.assertTrue(titles.issubset({"New Year's Day", "Qing Ming Jie"}))
 
         astro = ics_sync._compute_astronomical_events()
         self.assertGreater(len(astro), 0)
         astro_types = {a["source_type"] for a in astro}
         self.assertEqual(astro_types, {"astronomical"})
-
 
     def test_08_timezones_iso6709_and_list(self) -> None:
         lat, lon = ics_sync._parse_iso6709_coord("+404251-0740023")
@@ -58,28 +75,23 @@ class TestHolidaysAndTimezones(TempDataDirMixin, unittest.TestCase):
         if "America/New_York" in by_id:
             self.assertIn("United States", by_id["America/New_York"]["search_terms"])
 
-    def test_09_us_floating_holidays_2026_and_kholidays_prefix(self) -> None:
-        floating = {name: dt for dt, name in ics_sync.holidays._floating_holidays_us(2026)}
-        self.assertEqual(floating["Martin Luther King Jr. Day"], datetime.date(2026, 1, 19))
-        self.assertEqual(floating["Presidents' Day"], datetime.date(2026, 2, 16))
-        self.assertEqual(floating["Memorial Day"], datetime.date(2026, 5, 25))
-        self.assertEqual(floating["Labor Day"], datetime.date(2026, 9, 7))
-        self.assertEqual(floating["Columbus Day"], datetime.date(2026, 10, 12))
-        self.assertEqual(floating["Thanksgiving Day"], datetime.date(2026, 11, 26))
+    def test_09_google_holiday_country_resolution_and_presets(self) -> None:
+        self.assertEqual(ics_sync.holidays._resolve_holiday_country("none"), "")
+        self.assertEqual(ics_sync.holidays._resolve_holiday_country("in", "America/New_York"), "IN")
+        self.assertEqual(ics_sync.holidays._resolve_holiday_country("auto", "Asia/Kolkata"), "IN")
+        self.assertEqual(ics_sync.holidays._resolve_holiday_country("auto", "Asia/Tokyo"), "JP")
+        with mock.patch.object(ics_sync.utils, "_get_local_iana_id", return_value="America/New_York"):
+            self.assertEqual(ics_sync.holidays._resolve_holiday_country("auto", "Local"), "US")
 
-        kdir = pathlib.Path(self._tmp.name) / "kholidays_plan2"
-        kdir.mkdir()
-        (kdir / "holiday_in1_other").write_text("1/1 WrongPrefix\n", encoding="utf-8")
-        (kdir / "holiday_in_hi").write_text("1/26 HindiDay\n", encoding="utf-8")
-        (kdir / "holiday_in_en-gb").write_text("8/15 Independence Day\n", encoding="utf-8")
+        code_none, res_none = self.run_cli(["add-holiday-feed", "--region", "none"])
+        self.assertEqual(code_none, 0)
+        self.assertEqual(res_none["action"], "none")
+        self.assertEqual(res_none["feeds"], [])
 
-        orig_path = ics_sync.holidays.pathlib.Path
-        def _fake_path(arg: str):
-            if arg == "/usr/share/kf6/kholidays/plan2/":
-                return kdir
-            return orig_path(arg)
-
-        with mock.patch.object(ics_sync.holidays.pathlib, "Path", side_effect=_fake_path):
-            loaded = ics_sync.holidays._load_holidays("in")
-        self.assertEqual(loaded, [(8, 15, "Independence Day")])
-
+        code, label, urls = ics_sync.holidays._resolve_holiday_preset("IN")
+        self.assertEqual(code, "IN")
+        self.assertEqual(label, "Holidays (India)")
+        self.assertEqual(
+            urls,
+            ["https://calendar.google.com/calendar/ical/en.indian.official%23holiday%40group.v.calendar.google.com/public/basic.ics"],
+        )

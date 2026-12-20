@@ -328,7 +328,7 @@ Item {
 
             color: isEarlier
                 ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.05)
-                : (sourceKind === "astronomical" || sourceKind === "holiday"
+                : (sourceKind === "astronomical"
                     ? Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.06)
                     : Qt.rgba(evColor.r, evColor.g, evColor.b, 0.16))
             border.color: isEarlier
