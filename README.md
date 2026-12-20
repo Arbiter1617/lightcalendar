@@ -77,7 +77,7 @@ The uninstaller asks whether to keep or remove `~/.local/share/lightcalendar`. I
 - Up to three distinct category dots appear per day cell so busy days stay clear at a glance.
 - Subscribe to remote or local `.ics` feeds (`https://`, `http://`, `file://`, or local filesystem path) with conditional HTTP `ETag` and `Last-Modified` requests (capped at 10 MiB per feed), custom category colors, per-feed sync intervals (`Never`, `15m`, `30m`, `1h`, `6h`, `24h`), and per-feed reminder defaults.
 - Full recurrence expansion handles `RRULE` schedules (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, `COUNT`, `UNTIL`, `BYDAY`), `EXDATE` exclusions, and single-instance `RECURRENCE-ID` overrides.
-- Optional built-in calendars calculate holidays offline for 17 regions (`India`, `US`, `UK`, `Germany`, `Canada`, `Australia`, `Japan`, `France`, `Brazil`, `Mexico`, `South Korea`, `Italy`, `Spain`, `Netherlands`, `Sweden`, `Norway`, `Russia`) alongside lunar phases and solstices/equinoxes.
+- Add national public holidays with one click via the Google Public Holidays country preset (`None`, `Auto` from your timezone, or 18 countries including `China`, `India`, `US`, `UK`, `Japan`, etc.) directly as standard synced ICS feeds alongside offline lunar phases and solstices/equinoxes.
 
 ### Events and Alarms Editor
 

@@ -409,11 +409,7 @@ PlasmoidItem {
     }
 
     function syncFlags() {
-        var reg = String(Plasmoid.configuration.holidaysRegion || "in").trim();
-        var safeReg = /^[A-Za-z0-9_\-]+$/.test(reg) ? reg : "in";
-        return " --holidays-enabled " + (Plasmoid.configuration.holidaysEnabled ? "1" : "0")
-            + " --holidays-region " + safeReg
-            + " --astro-enabled " + (Plasmoid.configuration.astroEnabled ? "1" : "0")
+        return " --astro-enabled " + (Plasmoid.configuration.astroEnabled ? "1" : "0")
             + " --astro-lunar " + (Plasmoid.configuration.astroLunarPhases ? "1" : "0")
             + " --astro-seasons " + (Plasmoid.configuration.astroSeasons ? "1" : "0");
     }
@@ -1024,8 +1020,6 @@ PlasmoidItem {
             syncTodayDates(true);
             requestReadCache(true);
         }
-        function onHolidaysEnabledChanged() { configSyncTimer.restart(); }
-        function onHolidaysRegionChanged() { configSyncTimer.restart(); }
         function onAstroEnabledChanged() { configSyncTimer.restart(); }
         function onAstroLunarPhasesChanged() { configSyncTimer.restart(); }
         function onAstroSeasonsChanged() { configSyncTimer.restart(); }

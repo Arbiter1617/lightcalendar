@@ -101,12 +101,6 @@
     </group>
 
     <group name="CalendarPlugins">
-        <entry name="holidaysEnabled" type="Bool">
-            <default>false</default>
-        </entry>
-        <entry name="holidaysRegion" type="String">
-            <default>in</default>
-        </entry>
         <entry name="astroEnabled" type="Bool">
             <default>false</default>
         </entry>

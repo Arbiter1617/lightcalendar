@@ -7,7 +7,7 @@ import json
 import time
 from typing import Any
 
-from . import alarms, astro, config, holidays, parser, storage, utils
+from . import alarms, astro, config, parser, storage, utils
 
 def _attach_live_runtime_state(
     cache: dict[str, Any],
@@ -39,39 +39,31 @@ def _attach_live_runtime_state(
 def _extract_builtin_flags(
     existing_cache: dict[str, Any] | None,
     *,
-    holidays_enabled: bool | None = None,
-    holidays_region: str | None = None,
     astro_enabled: bool | None = None,
     astro_lunar: bool | None = None,
     astro_seasons: bool | None = None,
-) -> tuple[bool, str, bool, bool, bool]:
-    """Resolve effective built-in holiday/astro flags from overrides or stored cache metadata."""
+) -> tuple[bool, bool, bool]:
+    """Resolve effective built-in astronomical flags from overrides or stored cache metadata."""
     base = existing_cache if isinstance(existing_cache, dict) else {}
-    h_enabled = bool(base.get("_holidays_enabled", False)) if holidays_enabled is None else holidays_enabled
-    h_region = str(base.get("_holidays_region", "")) if not holidays_region else holidays_region
     a_enabled = bool(base.get("_astro_enabled", False)) if astro_enabled is None else astro_enabled
     a_lunar = bool(base.get("_astro_lunar", True)) if astro_lunar is None else astro_lunar
     a_seasons = bool(base.get("_astro_seasons", True)) if astro_seasons is None else astro_seasons
-    return h_enabled, h_region, a_enabled, a_lunar, a_seasons
+    return a_enabled, a_lunar, a_seasons
 
 
 def _apply_builtin_flags(
     cache: dict[str, Any],
-    flags: tuple[bool, str, bool, bool, bool],
+    flags: tuple[bool, bool, bool],
 ) -> None:
-    """Persist built-in calendar settings on the cache dictionary."""
-    cache["_holidays_enabled"] = flags[0]
-    cache["_holidays_region"] = flags[1]
-    cache["_astro_enabled"] = flags[2]
-    cache["_astro_lunar"] = flags[3]
-    cache["_astro_seasons"] = flags[4]
+    """Persist built-in astronomical settings on the cache dictionary."""
+    cache["_astro_enabled"] = flags[0]
+    cache["_astro_lunar"] = flags[1]
+    cache["_astro_seasons"] = flags[2]
 
 
 def _rebuild_cache(
     feeds: list[dict[str, Any]],
     tz_name: str | None,
-    holidays_enabled: bool = False,
-    holidays_region: str = "",
     astro_enabled: bool = False,
     existing_cache: dict[str, Any] | None = None,
     astro_lunar: bool = True,
@@ -81,8 +73,8 @@ def _rebuild_cache(
     range_end: datetime.date | None = None,
 ) -> dict[str, Any]:
     """
-    Rebuild events_cache.json from ICS files, local events, holidays, and
-    astronomical data. Preserves feeds_status and attaches live runtime state.
+    Rebuild events_cache.json from ICS files, local events, and astronomical data.
+    Preserves feeds_status and attaches live runtime state.
     """
     all_events: list[dict[str, Any]] = []
     def_start, def_end = config.default_window()
@@ -91,7 +83,7 @@ def _rebuild_cache(
 
     if existing_cache is None:
         existing_cache = storage._read_json(config.CACHE_FILE, {})
-    feeds_status = existing_cache.get("feeds_status", {}) if isinstance(existing_cache, dict) else {}
+    feeds_status = dict(existing_cache.get("feeds_status", {})) if isinstance(existing_cache, dict) else {}
 
     # 1. ICS feed events
     for feed in feeds:
@@ -142,13 +134,7 @@ def _rebuild_cache(
             local_events, tz_name, range_start=r_start, range_end=r_end,
         ))
 
-    # 4. Holidays
-    if holidays_enabled and holidays_region:
-        all_events.extend(holidays._compute_holiday_events(
-            holidays_region, range_start=r_start, range_end=r_end,
-        ))
-
-    # 5. Astronomical events
+    # 4. Astronomical events
     if astro_enabled:
         all_events.extend(astro._compute_astronomical_events(
             lunar_enabled=astro_lunar, seasons_enabled=astro_seasons,
@@ -205,8 +191,8 @@ def _rebuild_and_write_cache(
         existing = storage._read_json(config.CACHE_FILE, {})
         flags = _extract_builtin_flags(existing)
         cache = _rebuild_cache(
-            feeds, tz_name, flags[0], flags[1], flags[2], existing,
-            astro_lunar=flags[3], astro_seasons=flags[4],
+            feeds, tz_name, flags[0], existing,
+            astro_lunar=flags[1], astro_seasons=flags[2],
             extra_tz_names=extra_tz_names,
         )
         _apply_builtin_flags(cache, flags)

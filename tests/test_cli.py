@@ -352,19 +352,21 @@ class TestCli(TempDataDirMixin, unittest.TestCase):
         self.assertEqual(persisted["window_start"], cache_default["window_start"])
         self.assertEqual(persisted["window_end"], cache_default["window_end"])
 
-        # Legacy cache without window metadata auto-compacts while preserving holiday flags
+        # Legacy cache without window metadata auto-compacts while preserving astronomical flags
         persisted.pop("window_start", None)
         persisted.pop("window_end", None)
-        persisted["_holidays_enabled"] = True
-        persisted["_holidays_region"] = "us"
+        persisted["_astro_enabled"] = True
+        persisted["_astro_lunar"] = False
+        persisted["_astro_seasons"] = True
         ics_sync.storage._atomic_write_json(ics_sync.config.CACHE_FILE, persisted)
 
         code, compacted = self.run_cli(["read-cache"])
         self.assertEqual(code, 0)
         self.assertFalse(compacted["is_custom_window"])
         self.assertIn("window_start", compacted)
-        self.assertTrue(compacted["_holidays_enabled"])
-        self.assertEqual(compacted["_holidays_region"], "us")
+        self.assertTrue(compacted["_astro_enabled"])
+        self.assertFalse(compacted["_astro_lunar"])
+        self.assertTrue(compacted["_astro_seasons"])
 
     def test_17_mark_alert_fired_b64_and_also_keys(self) -> None:
         with mock.patch("subprocess.run") as mock_run:

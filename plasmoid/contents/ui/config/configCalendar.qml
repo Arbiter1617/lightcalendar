@@ -20,8 +20,6 @@ import "../components"
 KCM.SimpleKCM {
     id: root
 
-    property alias cfg_holidaysEnabled: holidaysEnabledCheck.checked
-    property string cfg_holidaysRegion
     property alias cfg_astroEnabled: astroEnabledCheck.checked
     property alias cfg_astroLunarPhases: lunarPhasesCheck.checked
     property alias cfg_astroSeasons: astroSeasonsCheck.checked
@@ -83,7 +81,10 @@ KCM.SimpleKCM {
     readonly property var presetColors: ThemeUtils.CATEGORY_PALETTE
 
     readonly property var holidayRegions: [
+        { code: "none", label: i18n("None") },
+        { code: "auto", label: i18n("Auto (From Timezone)") },
         { code: "in", label: i18n("India") },
+        { code: "cn", label: i18n("China") },
         { code: "us", label: i18n("United States") },
         { code: "gb", label: i18n("United Kingdom") },
         { code: "de", label: i18n("Germany") },
@@ -164,21 +165,19 @@ KCM.SimpleKCM {
         }
     }
 
-    function regionIndexFor(code) {
-        for (var i = 0; i < holidayRegions.length; i++) {
-            if (holidayRegions[i].code === code) return i;
-        }
-        return 0;
-    }
-
     function builtInSyncFlags() {
         var flags = "";
-        flags += " --holidays-enabled " + (cfg_holidaysEnabled ? "1" : "0");
-        flags += " --holidays-region " + cfg_holidaysRegion;
         flags += " --astro-enabled " + (cfg_astroEnabled ? "1" : "0");
         flags += " --astro-lunar " + (cfg_astroLunarPhases ? "1" : "0");
         flags += " --astro-seasons " + (cfg_astroSeasons ? "1" : "0");
         return flags;
+    }
+
+    function addHolidayPreset(code) {
+        if (!code || code === "none") return;
+        root.syncing = true;
+        root.errorMessage = "";
+        executable.execTagged("add-feed", "python3 \"" + helperPath + "\" add-holiday-feed --region " + code);
     }
 
     function refreshFeeds() {
@@ -239,15 +238,7 @@ KCM.SimpleKCM {
         executable.execTagged("remove-feed", "python3 \"" + helperPath + "\" remove-feed --feed-id " + JSON.stringify(feedId));
     }
 
-    Component.onCompleted: {
-        for (var i = 0; i < holidayRegions.length; i++) {
-            if (holidayRegions[i].code === cfg_holidaysRegion) {
-                regionCombo.currentIndex = i;
-                break;
-            }
-        }
-        refreshFeeds();
-    }
+    Component.onCompleted: refreshFeeds()
 
     Kirigami.FormLayout {
         id: formLayout
@@ -402,28 +393,6 @@ KCM.SimpleKCM {
         }
 
         QQC2.CheckBox {
-            id: holidaysEnabledCheck
-            Kirigami.FormData.label: i18n("Holidays:")
-            text: i18n("National Holidays")
-        }
-
-        QQC2.ComboBox {
-            id: regionCombo
-            Kirigami.FormData.label: i18n("Country / Region:")
-            visible: cfg_holidaysEnabled
-            currentIndex: regionIndexFor(cfg_holidaysRegion)
-            model: {
-                var labels = [];
-                for (var i = 0; i < holidayRegions.length; i++)
-                    labels.push(holidayRegions[i].label);
-                return labels;
-            }
-            onActivated: function(index) {
-                cfg_holidaysRegion = holidayRegions[index].code;
-            }
-        }
-
-        QQC2.CheckBox {
             id: astroEnabledCheck
             Kirigami.FormData.label: i18n("Astronomy:")
             text: i18n("Astronomical Events Calendar")
@@ -490,6 +459,37 @@ KCM.SimpleKCM {
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
             Kirigami.FormData.label: i18n("Add Calendar")
+        }
+
+        RowLayout {
+            Kirigami.FormData.label: i18n("Public holidays:")
+            spacing: Kirigami.Units.smallSpacing
+
+            QQC2.ComboBox {
+                id: holidayPresetCombo
+                Layout.fillWidth: true
+                model: {
+                    var labels = [];
+                    for (var i = 0; i < holidayRegions.length; i++)
+                        labels.push(holidayRegions[i].label);
+                    return labels;
+                }
+                Accessible.name: i18n("Select country for Google Public Holidays preset")
+            }
+
+            QQC2.Button {
+                Layout.minimumHeight: 44
+                icon.name: "list-add"
+                text: i18n("Add Holiday Feed")
+                enabled: !root.syncing
+                    && holidayPresetCombo.currentIndex >= 0
+                    && holidayRegions[holidayPresetCombo.currentIndex].code !== "none"
+                Accessible.name: text
+                onClicked: {
+                    if (holidayPresetCombo.currentIndex >= 0)
+                        addHolidayPreset(holidayRegions[holidayPresetCombo.currentIndex].code);
+                }
+            }
         }
 
         QQC2.TextField {

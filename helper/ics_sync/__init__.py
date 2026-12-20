@@ -21,7 +21,6 @@ from . import (
 from .alerts_cmds import cmd_claim_timer_alert
 from .astro import _compute_astronomical_events
 from .cli import build_parser, main
-from .holidays import _compute_holiday_events
 from .parser import _ics_events_to_cache, parse_ics_file
 from .storage import FileLock, _ensure_dirs
 from .timezones import _list_timezones, _parse_iso6709_coord
@@ -47,7 +46,6 @@ __all__ = [
     "timezones",
     "utils",
     "_compute_astronomical_events",
-    "_compute_holiday_events",
     "_ensure_dirs",
     "_ics_events_to_cache",
     "_list_timezones",

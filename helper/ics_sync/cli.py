@@ -21,6 +21,7 @@ from .alerts_cmds import (  # noqa: F401
 from .events_cmds import cmd_add_event, cmd_delete_event, cmd_edit_event  # noqa: F401
 from .feeds_cmds import (  # noqa: F401
     cmd_add_feed,
+    cmd_add_holiday_feed,
     cmd_list_feeds,
     cmd_read_cache,
     cmd_remove_feed,
@@ -77,8 +78,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--feed-id", "--feed", dest="feed_id", type=str, default=None)
     p_sync.add_argument("--due-only", action="store_true", default=False)
     _add_tz_args(p_sync)
-    p_sync.add_argument("--holidays-enabled", type=str, default=None, choices=["0", "1"])
-    p_sync.add_argument("--holidays-region", type=str, default=None)
     p_sync.add_argument("--astro-enabled", type=str, default=None, choices=["0", "1"])
     p_sync.add_argument("--astro-lunar", type=str, default=None, choices=["0", "1"])
     p_sync.add_argument("--astro-seasons", type=str, default=None, choices=["0", "1"])
@@ -93,6 +92,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_af.add_argument("--notifications", type=str, default="[]")
     p_af.add_argument("--notifications-b64", type=str, default=None)
     p_af.add_argument("--sync", action="store_true", default=False)
+
+    p_ah = sub.add_parser("add-holiday-feed", help="Add a Google Public Holiday preset ICS feed.")
+    p_ah.add_argument("--region", type=str, default="auto")
+    p_ah.add_argument("--color", type=str, default="#2e7d32")
+    p_ah.add_argument("--auto-minutes", type=int, default=1440)
+    p_ah.add_argument("--timezone", "--tz", dest="timezone", type=str, default=None)
 
     p_uf = sub.add_parser("update-feed", help="Update an existing feed.")
     p_uf.add_argument("--feed-id", type=str, required=True)
@@ -196,6 +201,7 @@ _DISPATCH: dict[str, Any] = {
     "list-feeds": feeds_cmds.cmd_list_feeds,
     "sync": feeds_cmds.cmd_sync,
     "add-feed": feeds_cmds.cmd_add_feed,
+    "add-holiday-feed": feeds_cmds.cmd_add_holiday_feed,
     "update-feed": feeds_cmds.cmd_update_feed,
     "remove-feed": feeds_cmds.cmd_remove_feed,
     "add-event": events_cmds.cmd_add_event,

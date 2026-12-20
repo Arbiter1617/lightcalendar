@@ -9,7 +9,7 @@ import pathlib
 import time
 from typing import Any
 
-from . import cache as _cache_mod, config, fetcher, parser, storage, utils
+from . import cache as _cache_mod, config, fetcher, holidays, parser, storage, utils
 
 
 def _cache_window_stale(cache: dict[str, Any] | None) -> bool:
@@ -46,12 +46,10 @@ def cmd_read_cache(args: argparse.Namespace) -> None:
         cache = _cache_mod._rebuild_cache(
             feeds,
             tz_name,
-            holidays_enabled=flags[0],
-            holidays_region=flags[1],
-            astro_enabled=flags[2],
+            astro_enabled=flags[0],
             existing_cache=base,
-            astro_lunar=flags[3],
-            astro_seasons=flags[4],
+            astro_lunar=flags[1],
+            astro_seasons=flags[2],
             extra_tz_names=extra_tzs,
             range_start=w_start,
             range_end=w_end,
@@ -136,8 +134,6 @@ def _sync_and_rebuild(
     due_only: bool = False,
     tz_name: str | None = None,
     extra_tzs: list[str] | None = None,
-    holidays_enabled: bool | None = None,
-    holidays_region: str | None = None,
     astro_enabled: bool | None = None,
     astro_lunar: bool | None = None,
     astro_seasons: bool | None = None,
@@ -194,8 +190,6 @@ def _sync_and_rebuild(
             latest_existing = {}
         flags = _cache_mod._extract_builtin_flags(
             latest_existing,
-            holidays_enabled=holidays_enabled,
-            holidays_region=holidays_region,
             astro_enabled=astro_enabled,
             astro_lunar=astro_lunar,
             astro_seasons=astro_seasons,
@@ -208,11 +202,9 @@ def _sync_and_rebuild(
             feeds,
             tz_name,
             flags[0],
-            flags[1],
-            flags[2],
             latest_existing,
-            astro_lunar=flags[3],
-            astro_seasons=flags[4],
+            astro_lunar=flags[1],
+            astro_seasons=flags[2],
             extra_tz_names=extra_tzs,
         )
         cache["feeds_status"] = merged_status
@@ -229,8 +221,6 @@ def cmd_sync(args: argparse.Namespace) -> None:
         due_only=getattr(args, "due_only", False),
         tz_name=getattr(args, "timezone", None),
         extra_tzs=utils._parse_tz_list_arg(args),
-        holidays_enabled=_parse_bool_flag_opt(getattr(args, "holidays_enabled", None)),
-        holidays_region=getattr(args, "holidays_region", None) or None,
         astro_enabled=_parse_bool_flag_opt(getattr(args, "astro_enabled", None)),
         astro_lunar=_parse_bool_flag_opt(getattr(args, "astro_lunar", None)),
         astro_seasons=_parse_bool_flag_opt(getattr(args, "astro_seasons", None)),
@@ -239,20 +229,17 @@ def cmd_sync(args: argparse.Namespace) -> None:
     utils._output_json(cache)
 
 
-def cmd_add_feed(args: argparse.Namespace) -> None:
-    """Add a new ICS feed to feeds.json, copying local files immediately and optionally syncing."""
-    name = (utils._decode_b64_opt(args, "name_b64") or str(getattr(args, "name", "") or "")).strip()
-    if not name:
-        raise ValueError("Feed name cannot be empty.")
-
-    raw_url = utils._decode_b64_opt(args, "url_b64") or str(getattr(args, "url", "") or "")
-    url = utils._validate_feed_source(raw_url)
-    color = args.color
-    auto_minutes = max(0, int(getattr(args, "auto_minutes", 0) or 0))
-    notif_raw = utils._decode_b64_opt(args, "notifications_b64") or getattr(args, "notifications", None) or "[]"
-    notifications = storage._parse_json_list(notif_raw)
+def _insert_feed_entry(
+    name: str,
+    url: str,
+    color: str,
+    auto_minutes: int,
+    notifications: list[int],
+    *,
+    do_sync: bool = False,
+) -> None:
+    """Persist a new feed in feeds.json, sync if requested, and print the updated feed list."""
     feed_id = utils._hex_id(url)
-
     if url.startswith("/"):
         _, copy_err = fetcher._copy_local_ics(pathlib.Path(url), config.FEEDS_DIR / f"{feed_id}.ics")
         if copy_err:
@@ -260,8 +247,7 @@ def cmd_add_feed(args: argparse.Namespace) -> None:
 
     with storage.FileLock("feeds"):
         feeds = storage._read_json(config.FEEDS_FILE, [])
-        already_exists = any(f.get("id") == feed_id for f in feeds)
-        if already_exists:
+        if any(f.get("id") == feed_id for f in feeds):
             utils._stderr(f"Feed already exists with ID {feed_id}")
         else:
             feeds.append({
@@ -277,7 +263,7 @@ def cmd_add_feed(args: argparse.Namespace) -> None:
             })
             storage._atomic_write_json(config.FEEDS_FILE, feeds)
 
-    if getattr(args, "sync", False) is True:
+    if do_sync:
         synced_feeds, synced_cache = _sync_and_rebuild(feed_id=feed_id)
         utils._output_json({
             "action": "feed-added",
@@ -287,6 +273,59 @@ def cmd_add_feed(args: argparse.Namespace) -> None:
         return
 
     utils._output_json(_cache_mod._merge_feeds_with_status(feeds))
+
+
+def cmd_add_feed(args: argparse.Namespace) -> None:
+    """Add a new ICS feed to feeds.json, copying local files immediately and optionally syncing."""
+    name = (utils._decode_b64_opt(args, "name_b64") or str(getattr(args, "name", "") or "")).strip()
+    if not name:
+        raise ValueError("Feed name cannot be empty.")
+
+    raw_url = utils._decode_b64_opt(args, "url_b64") or str(getattr(args, "url", "") or "")
+    url = utils._validate_feed_source(raw_url)
+    notif_raw = utils._decode_b64_opt(args, "notifications_b64") or getattr(args, "notifications", None) or "[]"
+    _insert_feed_entry(
+        name=name,
+        url=url,
+        color=args.color,
+        auto_minutes=max(0, int(getattr(args, "auto_minutes", 0) or 0)),
+        notifications=storage._parse_json_list(notif_raw),
+        do_sync=(getattr(args, "sync", False) is True),
+    )
+
+
+def cmd_add_holiday_feed(args: argparse.Namespace) -> None:
+    """Add a Google Public Holiday preset ICS calendar as a standard subscription feed."""
+    region = (getattr(args, "region", "auto") or "auto").strip()
+    if region.lower() == "none":
+        feeds = storage._read_json(config.FEEDS_FILE, [])
+        utils._output_json({
+            "action": "none",
+            "feeds": _cache_mod._merge_feeds_with_status(feeds),
+        })
+        return
+    tz_name = getattr(args, "timezone", None)
+    country, name, candidate_urls = holidays._resolve_holiday_preset(region, tz_name)
+    if not country or not candidate_urls:
+        raise ValueError("Could not determine country from timezone. Select a country from the list.")
+
+    chosen_url = candidate_urls[0]
+    if len(candidate_urls) > 1:
+        for cand in candidate_urls:
+            probe_dest = config.FEEDS_DIR / f"{utils._hex_id(cand)}.ics"
+            _, _, _, err = fetcher._download_ics(cand, probe_dest)
+            if not err:
+                chosen_url = cand
+                break
+
+    _insert_feed_entry(
+        name=name,
+        url=chosen_url,
+        color=getattr(args, "color", "#2e7d32") or "#2e7d32",
+        auto_minutes=max(0, int(getattr(args, "auto_minutes", 1440) or 1440)),
+        notifications=[],
+        do_sync=True,
+    )
 
 
 def cmd_update_feed(args: argparse.Namespace) -> None:
@@ -332,33 +371,24 @@ def cmd_update_feed(args: argparse.Namespace) -> None:
 
     if should_rebuild and config.CACHE_FILE.is_file():
         _cache_mod._rebuild_and_write_cache()
-
     utils._output_json(_cache_mod._merge_feeds_with_status(feeds))
 
 
 def cmd_remove_feed(args: argparse.Namespace) -> None:
-    """Remove a feed from feeds.json and delete its cached ICS file."""
+    """Remove a feed from feeds.json, delete its cached ICS, and rebuild the cache."""
     feed_id = args.feed_id
-
     with storage.FileLock("feeds"):
         feeds = storage._read_json(config.FEEDS_FILE, [])
-        feeds = [f for f in feeds if f.get("id") != feed_id]
-        storage._atomic_write_json(config.FEEDS_FILE, feeds)
+        new_feeds = [f for f in feeds if f.get("id") != feed_id]
+        storage._atomic_write_json(config.FEEDS_FILE, new_feeds)
 
     ics_path = config.FEEDS_DIR / f"{feed_id}.ics"
     try:
-        ics_path.unlink(missing_ok=True)
+        if ics_path.is_file():
+            ics_path.unlink()
     except OSError:
         pass
 
-    cache = None
-    with storage.FileLock("cache"):
-        cache = storage._read_json(config.CACHE_FILE, {})
-        if isinstance(cache, dict):
-            if "events" in cache:
-                cache["events"] = [e for e in cache["events"] if e.get("feed_id") != feed_id]
-            if "feeds_status" in cache:
-                cache["feeds_status"].pop(feed_id, None)
-            _cache_mod._write_cache_snapshot(cache)
-
-    utils._output_json(_cache_mod._merge_feeds_with_status(feeds, cache))
+    if config.CACHE_FILE.is_file():
+        _cache_mod._rebuild_and_write_cache()
+    utils._output_json(_cache_mod._merge_feeds_with_status(new_feeds))
