@@ -245,12 +245,6 @@ KCM.AbstractKCM {
                     filteredModel.append(buckets[b][k]);
                 }
             }
-            Qt.callLater(function() {
-                if (!root.alive || !tzListView) return;
-                if (tzListView.contentY > tzListView.originY && tzListView.contentY + tzListView.height > tzListView.contentHeight + tzListView.originY) {
-                    tzListView.returnToBounds();
-                }
-            });
         }
     }
 
@@ -259,11 +253,7 @@ KCM.AbstractKCM {
     onShowAddViewChanged: {
         if (root.showAddView) {
             root.mapRevision++;
-            Qt.callLater(function() {
-                if (!root.alive || !tzListView) return;
-                tzListView.contentY = tzListView.originY;
-                tzListView.lastOriginY = tzListView.originY;
-            });
+            tzListView.positionViewAtBeginning();
         }
     }
 
@@ -311,7 +301,7 @@ KCM.AbstractKCM {
                     visible: root.errorMessage !== ""
                     text: root.errorMessage
                     showCloseButton: true
-                    onVisibleChanged: if (!visible) root.errorMessage = ""
+                    onVisibleChanged: if (!visible && !root.showAddView) root.errorMessage = ""
                 }
 
                 RowLayout {
@@ -454,124 +444,111 @@ KCM.AbstractKCM {
                 }
             }
 
-            QQC2.ScrollView {
-                id: tzScrollView
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+
+                QQC2.Label { text: i18n("Region:") }
+                QQC2.ComboBox {
+                    id: regionFilterCombo
+                    model: root.regions
+                    onActivated: root.regionFilter = model[currentIndex]
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 8
+                    Accessible.name: i18n("Filter time zones by region")
+                }
+
+                Kirigami.SearchField {
+                    id: searchField
+                    text: root.searchFilter
+                    placeholderText: i18n("Search city, country, or timezone...")
+                    Layout.fillWidth: true
+                    onTextChanged: root.searchFilter = text
+                    Accessible.name: i18n("Search time zones by city, country, or ID")
+                }
+            }
+
+            QQC2.Label {
+                visible: filteredModel.count === 0
+                Layout.fillWidth: true
+                topPadding: Kirigami.Units.smallSpacing
+                bottomPadding: Kirigami.Units.smallSpacing
+                color: Kirigami.Theme.disabledTextColor
+                wrapMode: Text.WordWrap
+                text: i18n("No time zones match \"%1\".", root.searchFilter.trim())
+            }
+
+            ListView {
+                id: tzListView
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: Kirigami.Units.gridUnit * 8
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 8
+                model: filteredModel
                 clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
 
-                ListView {
-                    id: tzListView
-                    model: filteredModel
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    property real lastOriginY: 0
-                    Component.onCompleted: lastOriginY = originY
-                    onOriginYChanged: {
-                        if (Math.abs(contentY - lastOriginY) < 2) {
-                            contentY = originY;
+                header: Item {
+                    width: tzListView.width
+                    height: headerCol.implicitHeight
+
+                    ColumnLayout {
+                        id: headerCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        spacing: Kirigami.Units.smallSpacing
+
+                        TimeZoneMap {
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: Kirigami.Units.gridUnit * 12
+                            Layout.preferredHeight: Math.max(240, Math.min(340, Math.round((headerCol.width > 0 ? headerCol.width : 740) / 2.35)))
+                            timeZones: root.allTimeZones
+                            selectedCandidate: root.selectedCandidate
+                            activeView: root.showAddView
+                            mapRevision: root.mapRevision
+                            onCandidateSelected: function(tzId, city, countryName) {
+                                root.selectCandidate(tzId, city, countryName);
+                            }
                         }
-                        lastOriginY = originY;
-                    }
 
-                    header: Item {
-                        width: tzListView.width
-                        height: headerCol.implicitHeight
-
-                        ColumnLayout {
-                            id: headerCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            spacing: Kirigami.Units.smallSpacing
-
-                            TimeZoneMap {
-                                Layout.fillWidth: true
-                                Layout.minimumHeight: Kirigami.Units.gridUnit * 12
-                                Layout.preferredHeight: Math.max(240, Math.min(340, Math.round((headerCol.width > 0 ? headerCol.width : 740) / 2.35)))
-                                timeZones: root.allTimeZones
-                                selectedCandidate: root.selectedCandidate
-                                activeView: root.showAddView
-                                mapRevision: root.mapRevision
-                                onCandidateSelected: function(tzId, city, countryName) {
-                                    root.selectCandidate(tzId, city, countryName);
-                                }
-                            }
-
-                            QQC2.Label {
-                                text: root.selectedCandidate !== ""
-                                    ? i18n("Selected: %1 (%2)",
-                                           root.formatLocationLabel(root.selectedCandidateCity || cityName(root.selectedCandidate), root.selectedCandidateCountry),
-                                           root.selectedCandidate)
-                                    : i18n("Click a city marker on the map or pick from the searchable list below.")
-                                color: root.selectedCandidate !== "" ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Kirigami.Units.smallSpacing
-
-                                QQC2.Label { text: i18n("Region:") }
-                                QQC2.ComboBox {
-                                    id: regionFilterCombo
-                                    model: root.regions
-                                    onActivated: root.regionFilter = model[currentIndex]
-                                    Layout.preferredWidth: Kirigami.Units.gridUnit * 8
-                                    Accessible.name: i18n("Filter time zones by region")
-                                }
-
-                                Kirigami.SearchField {
-                                    id: searchField
-                                    text: root.searchFilter
-                                    placeholderText: i18n("Search city, country, or timezone...")
-                                    Layout.fillWidth: true
-                                    onTextChanged: root.searchFilter = text
-                                    Accessible.name: i18n("Search time zones by city, country, or ID")
-                                }
-                            }
-
-                            QQC2.Label {
-                                visible: filteredModel.count === 0
-                                Layout.fillWidth: true
-                                topPadding: Kirigami.Units.smallSpacing
-                                bottomPadding: Kirigami.Units.smallSpacing
-                                color: Kirigami.Theme.disabledTextColor
-                                wrapMode: Text.WordWrap
-                                text: i18n("No time zones match \"%1\".", root.searchFilter.trim())
-                            }
-
-                            Item { Layout.preferredHeight: 2 }
+                        QQC2.Label {
+                            text: root.selectedCandidate !== ""
+                                ? i18n("Selected: %1 (%2)",
+                                       root.formatLocationLabel(root.selectedCandidateCity || cityName(root.selectedCandidate), root.selectedCandidateCountry),
+                                       root.selectedCandidate)
+                                : i18n("Click a city marker on the map or pick from the searchable list below.")
+                            color: root.selectedCandidate !== "" ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                         }
+
+                        Item { Layout.preferredHeight: 2 }
                     }
+                }
 
-                    delegate: QQC2.ItemDelegate {
-                        required property string tzId
-                        required property string city
-                        required property string countryName
-                        width: tzListView.width
-                        implicitHeight: Math.max(implicitContentHeight + topPadding + bottomPadding, 44)
-                        highlighted: tzId === root.selectedCandidate
-                        Accessible.name: root.formatLocationLabel(city, countryName) + ", " + tzId
-                        onClicked: root.selectCandidate(tzId, city, countryName)
+                delegate: QQC2.ItemDelegate {
+                    required property string tzId
+                    required property string city
+                    required property string countryName
+                    width: tzListView.width
+                    implicitHeight: Math.max(implicitContentHeight + topPadding + bottomPadding, 44)
+                    highlighted: tzId === root.selectedCandidate
+                    Accessible.name: root.formatLocationLabel(city, countryName) + ", " + tzId
+                    onClicked: root.selectCandidate(tzId, city, countryName)
 
-                        contentItem: RowLayout {
-                            spacing: Kirigami.Units.smallSpacing
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
 
-                            QQC2.Label {
-                                text: root.formatLocationLabel(city, countryName)
-                                font.bold: tzId === root.selectedCandidate
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            QQC2.Label {
-                                text: tzId
-                                color: Kirigami.Theme.disabledTextColor
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                            }
+                        QQC2.Label {
+                            text: root.formatLocationLabel(city, countryName)
+                            font.bold: tzId === root.selectedCandidate
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        QQC2.Label {
+                            text: tzId
+                            color: Kirigami.Theme.disabledTextColor
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
                         }
                     }
                 }

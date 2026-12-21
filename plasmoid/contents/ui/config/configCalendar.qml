@@ -26,9 +26,9 @@ KCM.SimpleKCM {
     property alias cfg_notificationSoundEnabled: soundEnabledCheck.checked
     property alias cfg_notificationDirectSound: directSoundCheck.checked
     property string cfg_notificationCustomSound
-    property int cfg_feedsRevision
 
-    readonly property string helperPath: StandardPaths.writableLocation(StandardPaths.GenericDataLocation).toString().replace(/^file:\/\//, "") + "/lightcalendar/ics_sync.py"
+    readonly property string dataDir: StandardPaths.writableLocation(StandardPaths.GenericDataLocation).toString().replace(/^file:\/\//, "") + "/lightcalendar"
+    readonly property string helperPath: dataDir + "/ics_sync.py"
     property bool alive: true
     property string lastSyncStatus: i18n("Not synced yet")
     property string testNotifStatus: ""
@@ -39,9 +39,9 @@ KCM.SimpleKCM {
 
     Component.onDestruction: {
         root.alive = false;
-        localIcsDialog.close();
-        newColorDialog.close();
-        customSoundDialog.close();
+        if (localIcsDialog.visible) localIcsDialog.close();
+        if (newColorDialog.visible) newColorDialog.close();
+        if (customSoundDialog.visible) customSoundDialog.close();
         var active = executable.connectedSources ? executable.connectedSources.slice() : [];
         for (var i = 0; i < active.length; i++) {
             executable.disconnectSource(active[i]);
@@ -145,12 +145,8 @@ KCM.SimpleKCM {
                 if (tag === "add-feed") {
                     root.lastSyncStatus = i18n("Last synced: %1", Qt.formatDateTime(new Date(), "hh:mm:ss AP"));
                 }
-                if (tag !== "list-feeds") {
-                    cfg_feedsRevision += 1;
-                }
             } else if (tag === "sync") {
                 root.lastSyncStatus = i18n("Last synced: %1", Qt.formatDateTime(new Date(), "hh:mm:ss AP"));
-                cfg_feedsRevision += 1;
                 refreshFeeds();
             } else if (tag === "test-notif") {
                 root.testNotifStatus = i18n("Test sent at %1", Qt.formatDateTime(new Date(), "hh:mm:ss AP"));
@@ -291,6 +287,15 @@ KCM.SimpleKCM {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
+        }
+
+        QQC2.Button {
+            Kirigami.FormData.label: i18n("Local data:")
+            Layout.minimumHeight: 44
+            icon.name: "folder-open"
+            text: i18n("Open Local Cache & Config Folder")
+            Accessible.name: text
+            onClicked: Qt.openUrlExternally("file://" + root.dataDir)
         }
 
         Kirigami.Separator {

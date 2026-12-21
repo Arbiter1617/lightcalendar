@@ -99,8 +99,10 @@ QQC2.Popup {
         picker.restoreFocusTarget = focusTarget || null;
         picker.open();
         Qt.callLater(function() {
-            hourChip.forceActiveFocus();
-            dialCanvas.requestPaint();
+            if (picker.visible) {
+                hourChip.forceActiveFocus();
+                dialCanvas.requestPaint();
+            }
         });
     }
 
@@ -132,7 +134,7 @@ QQC2.Popup {
             var target = picker.restoreFocusTarget;
             picker.restoreFocusTarget = null;
             Qt.callLater(function() {
-                if (target) target.forceActiveFocus();
+                if (target && target.visible) target.forceActiveFocus();
             });
         }
     }

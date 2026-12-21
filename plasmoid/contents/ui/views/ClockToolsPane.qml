@@ -19,6 +19,7 @@ Item {
 
     required property var root
     property real cornerRadius: 8
+    readonly property bool hasOpenDialog: alarmForm.hasOpenDialog
 
     signal modeRequested(string mode)
 

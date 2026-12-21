@@ -51,10 +51,10 @@ PlasmoidItem {
     property string errorMessage: ""
     property string lastFailedCmd: ""
 
-    property bool creatorOpen: false
+    property int creatorRevision: 0
     property bool creatorIsEdit: false
     property var creatorEditData: null
-    property Item previousFocusItem: null
+    property bool modalDialogOpen: false
 
     property var slideshowFiles: []
     property int slideshowIndex: 0
@@ -115,10 +115,10 @@ PlasmoidItem {
 
     readonly property var eventColorPalette: ThemeUtils.CATEGORY_PALETTE
 
-    hideOnWindowDeactivate: !isPinned
+    hideOnWindowDeactivate: !isPinned && !modalDialogOpen
 
-    switchWidth: Math.max(740, Math.round(Kirigami.Units.gridUnit * 41))
-    switchHeight: Math.max(460, Math.round(Kirigami.Units.gridUnit * 25))
+    switchWidth: Math.round(Kirigami.Units.gridUnit * 24)
+    switchHeight: Math.round(Kirigami.Units.gridUnit * 16)
 
     Plasmoid.icon: "office-calendar"
 
@@ -147,23 +147,11 @@ PlasmoidItem {
         return lines.join("\n");
     }
 
-    function openCreator(isEdit, editData, triggerItem) {
-        appletRoot.previousFocusItem = triggerItem || null;
-        appletRoot.leftPaneMode = "events";
-        appletRoot.creatorIsEdit = isEdit;
+    function openEventEditor(isEdit, editData) {
+        appletRoot.creatorIsEdit = Boolean(isEdit);
         appletRoot.creatorEditData = editData || null;
-        appletRoot.creatorOpen = true;
-    }
-
-    function closeCreator() {
-        appletRoot.creatorOpen = false;
-        if (appletRoot.previousFocusItem) {
-            var target = appletRoot.previousFocusItem;
-            appletRoot.previousFocusItem = null;
-            Qt.callLater(function() {
-                if (target) target.forceActiveFocus();
-            });
-        }
+        appletRoot.creatorRevision += 1;
+        appletRoot.leftPaneMode = "event_editor";
     }
 
     // 1. Command executor
@@ -426,13 +414,16 @@ PlasmoidItem {
         if (appletRoot.expanded) {
             syncTodayDates(false);
             clockTimer.syncTick();
-            if (!appletRoot.cacheLoadedOnce) {
+            if (!appletRoot.cacheLoadedOnce || !appletRoot.isCustomWindow) {
                 requestReadCache(false);
             } else {
                 ensureWindowForDisplayedMonth();
             }
         } else {
             windowFetchTimer.stop();
+            if (appletRoot.leftPaneMode === "event_editor") {
+                appletRoot.leftPaneMode = "events";
+            }
             syncTodayDates(true);
             if (appletRoot.isCustomWindow) {
                 appletRoot.pendingWindowKey = "";
@@ -1023,6 +1014,5 @@ PlasmoidItem {
         function onAstroEnabledChanged() { configSyncTimer.restart(); }
         function onAstroLunarPhasesChanged() { configSyncTimer.restart(); }
         function onAstroSeasonsChanged() { configSyncTimer.restart(); }
-        function onFeedsRevisionChanged() { requestReadCache(true); }
     }
 }

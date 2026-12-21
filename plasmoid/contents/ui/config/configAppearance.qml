@@ -57,10 +57,10 @@ KCM.SimpleKCM {
     }
 
     Component.onDestruction: {
-        sharedColorDialog.close();
-        bgImageFileDialog.close();
-        slideshowFolderDialog.close();
-        fontDialog.close();
+        if (sharedColorDialog.visible) sharedColorDialog.close();
+        if (bgImageFileDialog.visible) bgImageFileDialog.close();
+        if (slideshowFolderDialog.visible) slideshowFolderDialog.close();
+        if (fontDialog.visible) fontDialog.close();
     }
 
     ColorDialog {
