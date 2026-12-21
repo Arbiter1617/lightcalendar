@@ -36,6 +36,7 @@ Item {
 
     property string validationError: ""
     property string activeTimeTarget: "start"
+    readonly property bool hasOpenDialog: formColorDialog.visible || formAttachmentDialog.visible
 
     readonly property var notifPresetMins: [0, 5, 10, 15, 30, 60, 120]
 
@@ -44,8 +45,8 @@ Item {
 
     Component.onCompleted: _resetFields()
     Component.onDestruction: {
-        formAttachmentDialog.close();
-        formColorDialog.close();
+        if (formAttachmentDialog.visible) formAttachmentDialog.close();
+        if (formColorDialog.visible) formColorDialog.close();
     }
 
     ColorDialog {
@@ -62,6 +63,31 @@ Item {
             var path = selectedFile.toString().replace("file://", "");
             var name = path.substring(path.lastIndexOf("/") + 1);
             attachmentModel.append({"filePath": path, "fileName": name});
+        }
+    }
+
+    TimePickerPopup {
+        id: timePickerPopup
+        accentCol: form.accentCol
+        textCol: form.textCol
+        subTextCol: form.subTextCol
+        bgCol: form.bgCol
+        useCustomTheme: form.useCustomTheme
+        fontFamily: form.fontFamily
+        use24Hour: form.use24Hour
+        onTimeAccepted: function(hhmm) {
+            if (form.activeTimeTarget === "end") {
+                endTimeField.text = hhmm;
+            } else {
+                startTimeField.text = hhmm;
+                var startM = form.parseTimeMinutes(hhmm);
+                var endM = form.parseTimeMinutes(endTimeField.text);
+                if (form.targetStore === "alarms") {
+                    endTimeField.text = hhmm;
+                } else if (startM >= 0 && (endM < 0 || endM <= startM)) {
+                    endTimeField.text = form.formatMinutesHHMM(Math.min(23 * 60 + 59, startM + 60));
+                }
+            }
         }
     }
 
@@ -281,7 +307,7 @@ Item {
             visible: form.validationError !== ""
             text: form.validationError
             showCloseButton: true
-            onVisibleChanged: if (!visible) form.validationError = ""
+            onVisibleChanged: if (!visible && form.visible) form.validationError = ""
         }
 
         QQC2.ScrollView {
@@ -436,31 +462,6 @@ Item {
                         tooltipText: i18n("Pick end time with clock dial")
                         Accessible.name: i18n("Choose end time with clock dial")
                         onClicked: form.openTimePicker("end", endClockBtn)
-                    }
-                }
-
-                TimePickerPopup {
-                    id: timePickerPopup
-                    accentCol: form.accentCol
-                    textCol: form.textCol
-                    subTextCol: form.subTextCol
-                    bgCol: form.bgCol
-                    useCustomTheme: form.useCustomTheme
-                    fontFamily: form.fontFamily
-                    use24Hour: form.use24Hour
-                    onTimeAccepted: function(hhmm) {
-                        if (form.activeTimeTarget === "end") {
-                            endTimeField.text = hhmm;
-                        } else {
-                            startTimeField.text = hhmm;
-                            var startM = form.parseTimeMinutes(hhmm);
-                            var endM = form.parseTimeMinutes(endTimeField.text);
-                            if (form.targetStore === "alarms") {
-                                endTimeField.text = hhmm;
-                            } else if (startM >= 0 && (endM < 0 || endM <= startM)) {
-                                endTimeField.text = form.formatMinutesHHMM(Math.min(23 * 60 + 59, startM + 60));
-                            }
-                        }
                     }
                 }
 

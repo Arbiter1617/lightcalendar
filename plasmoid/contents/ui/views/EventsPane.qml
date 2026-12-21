@@ -18,8 +18,7 @@ Item {
 
     required property var root
 
-    signal deleteRecurringRequested(string masterUid, date occurrenceDate, string targetStore)
-
+    property string confirmingDeleteKey: ""
     property bool showEarlierToday: false
     readonly property int currentMinuteBucket: {
         var _t = root.clockTick;
@@ -159,10 +158,12 @@ Item {
         target: eventsPane.root
         function onSelectedDateChanged() {
             eventsPane.showEarlierToday = false;
+            eventsPane.confirmingDeleteKey = "";
         }
         function onExpandedChanged() {
             if (!eventsPane.root.expanded) {
                 eventsPane.showEarlierToday = false;
+                eventsPane.confirmingDeleteKey = "";
             }
         }
     }
@@ -316,6 +317,10 @@ Item {
 
             property color evColor: modelData.color ? modelData.color : root.accentCol
             property string sourceKind: modelData.source_type || "ics"
+            readonly property string cardTarget: (eventCard.sourceKind === "alarm") ? "alarms" : "local"
+            readonly property string cardMasterUid: eventCard.modelData.master_uid || eventCard.modelData.uid || ""
+            readonly property string cardDeleteKey: cardTarget + ":" + cardMasterUid + ":" + Qt.formatDate(root.selectedDate, "yyyy-MM-dd")
+            readonly property bool isConfirmingDelete: eventsPane.confirmingDeleteKey !== "" && eventsPane.confirmingDeleteKey === cardDeleteKey
             readonly property bool isEarlier: {
                 var _m = eventsPane.currentMinuteBucket;
                 if (!root.isSameLocalDay(root.selectedDate, root.currentTodayDate())) return false;
@@ -367,7 +372,7 @@ Item {
                         icon.height: 14
                         tooltipText: i18n("Edit")
                         Accessible.name: i18n("Edit %1", eventCard.modelData.title || i18n("event"))
-                        onClicked: root.openCreator(true, eventCard.modelData, this)
+                        onClicked: root.openEventEditor(true, eventCard.modelData)
                     }
 
                     IconButton {
@@ -378,13 +383,11 @@ Item {
                         tooltipText: i18n("Delete")
                         Accessible.name: i18n("Delete %1", eventCard.modelData.title || i18n("event"))
                         onClicked: {
-                            var evTarget = (eventCard.sourceKind === "alarm") ? "alarms" : "local";
-                            var masterUid = eventCard.modelData.master_uid || eventCard.modelData.uid || "";
                             var isRep = Boolean(eventCard.modelData.repeats || (eventCard.modelData.rrule && eventCard.modelData.rrule !== ""));
                             if (isRep) {
-                                eventsPane.deleteRecurringRequested(masterUid, root.selectedDate, evTarget);
+                                eventsPane.confirmingDeleteKey = eventCard.isConfirmingDelete ? "" : eventCard.cardDeleteKey;
                             } else {
-                                root.deleteEvent(masterUid, "", evTarget);
+                                root.deleteEvent(eventCard.cardMasterUid, "", eventCard.cardTarget);
                             }
                         }
                     }
@@ -502,6 +505,62 @@ Item {
                             onClicked: {
                                 if (attPath !== "") Qt.openUrlExternally("file://" + attPath);
                             }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: eventCard.isConfirmingDelete
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    PlasmaComponents3.Label {
+                        textFormat: Text.PlainText
+                        text: i18n("Delete recurring event:")
+                        font.family: root.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: root.textCol
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        ActionButton {
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: 36
+                            variant: "subtle"
+                            theme: eventsPane.root
+                            text: i18n("Only this")
+                            Accessible.name: i18n("Delete only this occurrence")
+                            onClicked: {
+                                root.deleteEvent(eventCard.cardMasterUid, Qt.formatDate(root.selectedDate, "yyyy-MM-dd"), eventCard.cardTarget);
+                                eventsPane.confirmingDeleteKey = "";
+                            }
+                        }
+
+                        ActionButton {
+                            Layout.fillWidth: true
+                            variant: "secondary"
+                            theme: eventsPane.root
+                            accentColor: ThemeUtils.dangerColor(Boolean(root.useCustom), root.bgCol, Kirigami.Theme.negativeTextColor)
+                            text: i18n("All")
+                            Accessible.name: i18n("Delete all occurrences")
+                            onClicked: {
+                                root.deleteEvent(eventCard.cardMasterUid, "", eventCard.cardTarget);
+                                eventsPane.confirmingDeleteKey = "";
+                            }
+                        }
+
+                        ActionButton {
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: 36
+                            variant: "subtle"
+                            theme: eventsPane.root
+                            text: i18n("Cancel")
+                            Accessible.name: i18n("Cancel recurring event deletion")
+                            onClicked: eventsPane.confirmingDeleteKey = ""
                         }
                     }
                 }

@@ -9,7 +9,6 @@ import QtCore
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
-import QtQuick.Dialogs
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
@@ -34,13 +33,6 @@ Item {
     Layout.preferredHeight: targetHeight
     Layout.maximumWidth: Infinity
     Layout.maximumHeight: Infinity
-
-    Keys.onEscapePressed: function(event) {
-        if (root.creatorOpen) {
-            event.accepted = true;
-            root.closeCreator();
-        }
-    }
 
     // Background layer
     Rectangle {
@@ -75,24 +67,23 @@ Item {
     }
 
     Image {
+        id: bgImage
         anchors.fill: parent
         visible: root.useCustom && (Plasmoid.configuration.bgMode === 2 || Plasmoid.configuration.bgMode === 3)
         source: {
-            if (!root.expanded) return "";
             var imgPath = (Plasmoid.configuration.bgMode === 3)
-                ? root.slideshowCurrentImage
+                ? (root.expanded ? root.slideshowCurrentImage : "")
                 : Plasmoid.configuration.bgImagePath;
             return imgPath !== "" ? ("file://" + imgPath) : "";
         }
-        cache: false
-        sourceSize: Qt.size(popupRoot.width, popupRoot.height)
+        cache: Plasmoid.configuration.bgMode === 2
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
     }
 
     Rectangle {
         anchors.fill: parent
-        visible: root.useCustom && (Plasmoid.configuration.bgMode === 2 || Plasmoid.configuration.bgMode === 3)
+        visible: root.useCustom && (Plasmoid.configuration.bgMode === 2 || Plasmoid.configuration.bgMode === 3) && bgImage.status === Image.Ready
         color: "black"
         opacity: Plasmoid.configuration.bgImageDim
         radius: Plasmoid.configuration.borderRadius
@@ -150,6 +141,11 @@ Item {
                         PlasmaComponents3.Label {
                             textFormat: Text.PlainText
                             text: {
+                                if (root.leftPaneMode === "event_editor") {
+                                    return root.creatorIsEdit
+                                        ? ((root.creatorEditData && root.creatorEditData.source_type === "alarm") ? i18n("Edit Alarm") : i18n("Edit Event"))
+                                        : i18n("New Event");
+                                }
                                 if (root.leftPaneMode === "clock_hub") return i18n("Clock Tools");
                                 if (root.leftPaneMode === "timer")     return i18n("Timer");
                                 if (root.leftPaneMode === "pomodoro")  return i18n("Pomodoro");
@@ -170,17 +166,16 @@ Item {
                             icon.name: "list-add"
                             tooltipText: i18n("New event")
                             Accessible.name: i18n("Create new event")
-                            onClicked: root.openCreator(false, null, addEventButton)
+                            onClicked: root.openEventEditor(false, null)
                         }
 
                         IconButton {
                             icon.name: "chronometer"
-                            highlighted: root.leftPaneMode !== "events" || root.hasRunningTimers || root.stopwatchRunning || root.pomodoroStatus === "running"
+                            highlighted: (root.leftPaneMode !== "events" && root.leftPaneMode !== "event_editor") || root.hasRunningTimers || root.stopwatchRunning || root.pomodoroStatus === "running"
                             tooltipText: i18n("Clock Tools")
                             Accessible.name: i18n("Clock Tools: Timer, Pomodoro, Alarm, Stopwatch")
                             onClicked: {
-                                root.creatorOpen = false;
-                                root.leftPaneMode = (root.leftPaneMode === "events") ? "clock_hub" : "events";
+                                root.leftPaneMode = (root.leftPaneMode === "events" || root.leftPaneMode === "event_editor") ? "clock_hub" : "events";
                             }
                         }
 
@@ -366,13 +361,20 @@ Item {
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             spacing: 0
 
-            // Left pane: Events & Clock Tools
+            // Left pane: Events, Event Editor & Clock Tools
             Item {
                 id: leftPane
+                clip: true
                 Layout.minimumWidth: Math.round(Kirigami.Units.gridUnit * 18)
                 Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 21)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+
+                Binding {
+                    target: popupRoot.root
+                    property: "modalDialogOpen"
+                    value: eventEditorForm.hasOpenDialog || clockToolsPane.hasOpenDialog
+                }
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -384,7 +386,7 @@ Item {
                         visible: root.errorMessage !== ""
                         text: root.errorMessage
                         showCloseButton: true
-                        onVisibleChanged: if (!visible) root.errorMessage = ""
+                        onVisibleChanged: if (!visible && root.expanded) root.errorMessage = ""
                         actions: [
                             Kirigami.Action {
                                 icon.name: "view-refresh"
@@ -406,123 +408,94 @@ Item {
                         clip: true
 
                         ClockToolsPane {
+                            id: clockToolsPane
+                            readonly property bool isActiveView: root.leftPaneMode !== "events" && root.leftPaneMode !== "event_editor"
                             anchors.fill: parent
-                            visible: root.leftPaneMode !== "events"
+                            opacity: isActiveView ? 1.0 : 0.0
+                            visible: opacity > 0
+                            enabled: isActiveView
+                            z: isActiveView ? 1 : 0
                             root: popupRoot.root
                             cornerRadius: Plasmoid.configuration.borderRadius
                             onModeRequested: function(mode) {
                                 root.leftPaneMode = mode;
                             }
+                            Behavior on opacity {
+                                NumberAnimation {
+                                    duration: Kirigami.Units.shortDuration > 0 ? 140 : 0
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
                         }
 
                         EventsPane {
+                            readonly property bool isActiveView: root.leftPaneMode === "events"
                             anchors.fill: parent
-                            visible: root.leftPaneMode === "events"
+                            opacity: isActiveView ? 1.0 : 0.0
+                            visible: opacity > 0
+                            enabled: isActiveView
+                            z: isActiveView ? 1 : 0
                             root: popupRoot.root
-                            onDeleteRecurringRequested: function(masterUid, occurrenceDate, targetStore) {
-                                deleteRecurringDialog.eventUid = masterUid;
-                                deleteRecurringDialog.eventDate = occurrenceDate;
-                                deleteRecurringDialog.eventTarget = targetStore;
-                                deleteRecurringDialog.open();
+                            Behavior on opacity {
+                                NumberAnimation {
+                                    duration: Kirigami.Units.shortDuration > 0 ? 140 : 0
+                                    easing.type: Easing.OutCubic
+                                }
                             }
                         }
-                    }
-                }
 
-                // Slide-over Event/Alarm Creator Drawer
-                FocusScope {
-                    id: creatorPanel
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: parent.width
-                    x: root.creatorOpen ? 0 : -parent.width
-                    z: 10
-                    visible: root.creatorOpen || x > -parent.width
-
-                    Keys.onEscapePressed: function(event) {
-                        event.accepted = true;
-                        root.closeCreator();
-                    }
-
-                    Behavior on x {
-                        NumberAnimation {
-                            duration: Kirigami.Units.longDuration > 0 ? 250 : 0
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        color: root.useCustom ? Qt.darker(root.bgCol, 1.15) : Kirigami.Theme.backgroundColor
-                        radius: Math.min(8, Plasmoid.configuration.borderRadius)
-                        border.color: Qt.rgba(root.textCol.r, root.textCol.g, root.textCol.b, 0.42)
-                        border.width: 1
-                        clip: true
-
-                        ColumnLayout {
+                        EventEditorForm {
+                            id: eventEditorForm
+                            readonly property bool isActiveView: root.leftPaneMode === "event_editor"
                             anchors.fill: parent
-                            anchors.margins: Kirigami.Units.largeSpacing
-                            spacing: Kirigami.Units.smallSpacing
-                            visible: root.creatorOpen
+                            opacity: isActiveView ? 1.0 : 0.0
+                            visible: opacity > 0
+                            enabled: isActiveView
+                            z: isActiveView ? 1 : 0
+                            targetStore: (root.creatorEditData && root.creatorEditData.source_type === "alarm") ? "alarms" : "local"
+                            isEdit: root.creatorIsEdit
+                            editData: root.creatorEditData
+                            defaultDate: root.selectedDate
+                            showBackButton: true
+                            showSaveButton: true
+                            accentCol: root.accentCol
+                            textCol: root.textCol
+                            subTextCol: root.subTextCol
+                            bgCol: root.bgCol
+                            fontFamily: root.fontFamily
+                            useCustomTheme: root.useCustom
+                            use24Hour: root.use24Hour
+                            eventColorPalette: root.eventColorPalette
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                PlasmaComponents3.Label {
-                                    textFormat: Text.PlainText
-                                    text: root.creatorIsEdit
-                                    ? ((root.creatorEditData && root.creatorEditData.source_type === "alarm") ? i18n("Edit Alarm") : i18n("Edit Event"))
-                                        : i18n("New Event")
-                                    font.family: root.fontFamily
-                                    font.pixelSize: root.fontSection
-                                    font.bold: true
-                                    color: root.textCol
-                                    Layout.fillWidth: true
-                                }
-                                IconButton {
-                                    icon.name: "dialog-close"
-                                    tooltipText: i18n("Close (Esc)")
-                                    Accessible.name: i18n("Close event editor")
-                                    onClicked: root.closeCreator()
+                            Behavior on opacity {
+                                NumberAnimation {
+                                    duration: Kirigami.Units.shortDuration > 0 ? 140 : 0
+                                    easing.type: Easing.OutCubic
                                 }
                             }
 
-                            EventEditorForm {
-                                id: creatorForm
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                targetStore: (root.creatorEditData && root.creatorEditData.source_type === "alarm") ? "alarms" : "local"
-                                isEdit: root.creatorIsEdit
-                                editData: root.creatorEditData
-                                defaultDate: root.selectedDate
-                                showBackButton: false
-                                showSaveButton: true
-                                accentCol: root.accentCol
-                                textCol: root.textCol
-                                subTextCol: root.subTextCol
-                                bgCol: root.bgCol
-                                fontFamily: root.fontFamily
-                                useCustomTheme: root.useCustom
-                                use24Hour: root.use24Hour
-                                eventColorPalette: root.eventColorPalette
-
-                                onSaveRequested: function(eventData) {
-                                    root.saveEvent(eventData, root.creatorIsEdit);
-                                    root.closeCreator();
+                            Keys.onEscapePressed: function(event) {
+                                if (isActiveView) {
+                                    event.accepted = true;
+                                    root.leftPaneMode = "events";
                                 }
+                            }
 
-                                Connections {
-                                    target: root
-                                    function onCreatorOpenChanged() {
-                                        if (root.creatorOpen) {
-                                            if (root.creatorIsEdit)
-                                            creatorForm.prepareForEdit(root.creatorEditData);
-                                            else
-                                            creatorForm.prepareForNew(root.selectedDate);
-                                            Qt.callLater(function() {
-                                                creatorForm.focusInitialInput();
-                                            });
-                                        }
+                            onBackRequested: root.leftPaneMode = "events"
+                            onSaveRequested: function(eventData) {
+                                root.saveEvent(eventData, root.creatorIsEdit);
+                                root.leftPaneMode = "events";
+                            }
+
+                            Connections {
+                                target: root
+                                function onCreatorRevisionChanged() {
+                                    if (root.creatorIsEdit) {
+                                        eventEditorForm.prepareForEdit(root.creatorEditData);
+                                    } else {
+                                        eventEditorForm.prepareForNew(root.selectedDate);
                                     }
+                                    eventEditorForm.focusInitialInput();
                                 }
                             }
                         }
@@ -547,58 +520,6 @@ Item {
                 Layout.fillHeight: true
                 root: popupRoot.root
                 firstDayOfWeek: Plasmoid.configuration.firstDayOfWeek
-            }
-        }
-    }
-
-    // Delete recurring event confirmation dialog
-    QQC2.Dialog {
-        id: deleteRecurringDialog
-        title: i18n("Delete Recurring Event")
-        modal: true
-        closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
-        anchors.centerIn: parent
-        property string eventUid: ""
-        property date eventDate: new Date()
-        property string eventTarget: "local"
-
-        ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-
-            PlasmaComponents3.Label {
-                textFormat: Text.PlainText
-                text: i18n("This is a recurring event. What do you want to delete?")
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-                color: root.textCol
-            }
-
-            QQC2.Button {
-                Layout.minimumHeight: 44
-                text: i18n("Only this occurrence")
-                Layout.fillWidth: true
-                onClicked: {
-                    root.deleteEvent(deleteRecurringDialog.eventUid, Qt.formatDate(deleteRecurringDialog.eventDate, "yyyy-MM-dd"), deleteRecurringDialog.eventTarget);
-                    deleteRecurringDialog.close();
-                }
-            }
-
-            QQC2.Button {
-                Layout.minimumHeight: 44
-                text: i18n("All occurrences")
-                Layout.fillWidth: true
-                onClicked: {
-                    root.deleteEvent(deleteRecurringDialog.eventUid, "", deleteRecurringDialog.eventTarget);
-                    deleteRecurringDialog.close();
-                }
-            }
-        }
-
-        footer: QQC2.DialogButtonBox {
-            QQC2.Button {
-                Layout.minimumHeight: 44
-                text: i18n("Cancel")
-                QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.RejectRole
             }
         }
     }

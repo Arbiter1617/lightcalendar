@@ -17,9 +17,4 @@ ConfigModel {
         icon: "preferences-system-time"
         source: "config/configTimeZones.qml"
     }
-    ConfigCategory {
-        name: i18n("About")
-        icon: "help-about"
-        source: "config/configAbout.qml"
-    }
 }

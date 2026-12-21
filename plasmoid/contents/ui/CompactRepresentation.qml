@@ -16,7 +16,6 @@ MouseArea {
 
     required property var root
 
-    property bool wasExpanded: false
     readonly property bool isVerticalPanel: Plasmoid.formFactor === PlasmaCore.Types.Vertical
     readonly property bool isStackedWithDate: Plasmoid.configuration.clockLayout === 0 && Plasmoid.configuration.showDate
     readonly property real panelH: isVerticalPanel
@@ -49,14 +48,14 @@ MouseArea {
     }
 
     Keys.onPressed: function(event) {
+        if (event.isAutoRepeat) return;
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             root.expanded = !root.expanded;
             event.accepted = true;
         }
     }
 
-    onPressed: wasExpanded = root.expanded
-    onClicked: root.expanded = !wasExpanded
+    onClicked: root.expanded = !root.expanded
 
     Rectangle {
         anchors.fill: parent
